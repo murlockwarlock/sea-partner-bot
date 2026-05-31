@@ -1,0 +1,1915 @@
+"""Хендлеры: локации, пакеты, посты. С предпросмотром, логированием, кнопками назад."""
+
+import html
+import re
+
+from aiogram import Router, F
+from aiogram.fsm.context import FSMContext
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from bot.keyboards.admin_kb import (
+    locations_kb, packages_kb, channel_posts_kb, confirm_kb,
+    cancel_kb, main_menu_kb, template_part_kb, skip_kb,
+    locations_menu_kb, packages_menu_kb, posts_menu_kb,
+    preview_confirm_kb, post_link_or_manual_kb,
+)
+from bot.states import (
+    AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
+    DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin
+)
+from bot.utils import (
+    admin_only_cb, admin_only, get_admin_info, parse_post_link,
+    notify_log_chat, format_package_ref, format_post_ref
+)
+from database.models import SessionLocal
+from database import crud
+from userbot.editor import update_package_posts, update_package_posts_detailed, build_post_text
+
+router = Router()
+
+TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
+CURRENT_TEXT_PREVIEW_LIMIT = 1200
+REFRESH_REPORT_LIMIT = 3900
+
+
+def _bind_package_id_button() -> list[list[InlineKeyboardButton]]:
+    return [[InlineKeyboardButton(
+        text="🔢 Ввести ID пакетов PostgreSQL",
+        callback_data="bind_pkg_by_id",
+    )]]
+
+
+def _location_packages_panel_kb(location_id: int, packages) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(
+            text=f"{pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id})",
+            callback_data=f"pkg_panel:{pkg.id}",
+        )]
+        for pkg in packages
+    ]
+    rows.append([InlineKeyboardButton(text="⬅️ Назад к локациям", callback_data="location:list")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboardMarkup:
+    loc_back = f"loc_open:{location_id}" if location_id else "location:list"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="👥 Партнёры", callback_data=f"pkgact:partners:{package_id}")],
+        [InlineKeyboardButton(text="📌 Привязать пост", callback_data=f"pkgact:bind:{package_id}")],
+        [
+            InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"pkgact:preview:{package_id}"),
+            InlineKeyboardButton(text="ℹ️ Посты", callback_data=f"pkgact:posts:{package_id}"),
+        ],
+        [InlineKeyboardButton(text="✏️ Шаблон", callback_data=f"pkgact:template:{package_id}")],
+        [InlineKeyboardButton(text="🔔 Админ уведомлений", callback_data=f"pkgact:admin:{package_id}")],
+        [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data=f"pkgact:delete:{package_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад к пакетам", callback_data=loc_back)],
+    ])
+
+
+def _template_text_preview(text: str) -> str:
+    preview = TG_EMOJI_RE.sub(r"\1", text or "")
+    preview = re.sub(r"</?(?:b|strong|i|em|u|s|strike|del|code|pre)>", "", preview)
+    preview = re.sub(r'<a\s+href="[^"]*">(.*?)</a>', r"\1", preview)
+    preview = re.sub(r"<[^>]+>", "", preview)
+    if len(preview) > CURRENT_TEXT_PREVIEW_LIMIT:
+        preview = preview[:CURRENT_TEXT_PREVIEW_LIMIT - 3].rstrip() + "..."
+    return html.escape(preview)
+
+
+def _append_limited_report_line(lines: list[str], line: str, limit: int = REFRESH_REPORT_LIMIT) -> bool:
+    current_len = sum(len(item) + 1 for item in lines)
+    if current_len + len(line) + 1 > limit:
+        return False
+    lines.append(line)
+    return True
+
+
+# ════════════════════════════════════════════════════════════
+# ЛОКАЦИИ
+# ════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "location:add")
+async def location_add_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(AddLocation.enter_name)
+    await callback.message.edit_text(
+        "📍 Введите название новой локации (города):",
+        reply_markup=cancel_kb("menu:locations")
+    )
+    await callback.answer()
+
+
+@router.message(AddLocation.enter_name)
+async def location_add_name(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    await state.update_data(name=message.text.strip())
+    await _save_location(message, state, message.from_user)
+
+
+@router.callback_query(AddLocation.enter_emoji, F.data == "skip")
+async def location_add_emoji_skip(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(emoji="📍")
+    await _save_location(callback.message, state, callback.from_user)
+    await callback.answer()
+
+
+@router.message(AddLocation.enter_emoji)
+async def location_add_emoji(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    await state.update_data(emoji=message.text.strip())
+    await _save_location(message, state, message.from_user)
+
+
+async def _save_location(message: Message, state: FSMContext, user):
+    admin_id, admin_username = get_admin_info(user)
+    data = await state.get_data()
+    db = SessionLocal()
+    try:
+        loc = crud.create_location(db, data["name"], data.get("emoji", "📍"),
+                                   admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await state.clear()
+        await notify_log_chat(message.bot, f"📍 [{admin_username or admin_id}] создал локацию {loc.emoji} {loc.name}")
+        await message.answer(
+            f"✅ Локация <b>{loc.name}</b> создана.",
+            reply_markup=locations_menu_kb()
+        )
+    except Exception as e:
+        db.rollback()
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=locations_menu_kb())
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data == "location:list")
+async def location_list(callback: CallbackQuery):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        locations = crud.get_locations(db)
+        lines = ["📍 <b>Локации:</b>\nВыберите локацию, дальше все действия будут внутри неё.\n"]
+        for loc in locations:
+            lines.append(f"{loc.emoji} <b>{loc.name}</b> — {len(loc.packages)} пакет(ов)")
+        if not locations:
+            lines.append("Локаций нет.")
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text=f"{loc.emoji} {loc.name}", callback_data=f"loc_open:{loc.id}")]
+            for loc in locations
+        ] + [[InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:locations")]])
+    finally:
+        db.close()
+    await callback.message.edit_text("\n".join(lines), reply_markup=keyboard)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("loc_open:"))
+async def location_open(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Локация не найдена.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        partners_count = sum(len(pkg.partners) for pkg in packages)
+        active_count = sum(sum(1 for p in pkg.partners if p.is_active) for pkg in packages)
+        posts_count = sum(len(pkg.channel_posts) for pkg in packages)
+        await state.update_data(location_id=loc_id)
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b>\n\n"
+            f"📦 Пакетов: <b>{len(packages)}</b>\n"
+            f"👥 Партнёров: <b>{active_count}</b> активных / <b>{partners_count}</b> всего\n"
+            f"📌 Привязанных постов: <b>{posts_count}</b>\n\n"
+            "Выберите пакет:",
+            reply_markup=_location_packages_panel_kb(loc_id, packages)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pkg_panel:"))
+async def package_panel(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        if not pkg:
+            await callback.answer("Пакет не найден.", show_alert=True)
+            return
+        partners = crud.get_partners(db, pkg_id)
+        posts = crud.get_channel_posts(db, pkg_id)
+        active_count = sum(1 for partner in partners if partner.is_active)
+        await state.update_data(package_id=pkg_id, location_id=pkg.location_id or 0)
+        await callback.message.edit_text(
+            f"📦 <b>{format_package_ref(pkg)}</b>\n\n"
+            f"📍 Локация: <b>{pkg.location.name if pkg.location else 'Без локации'}</b>\n"
+            f"👥 Партнёров: <b>{active_count}</b> активных / <b>{len(partners)}</b> всего\n"
+            f"📌 Постов: <b>{len(posts)}</b>\n"
+            f"🖼 Медиа: <b>{len(pkg.media)}</b>\n"
+            f"🔔 Админ: <code>{pkg.notification_admin_id or 'не назначен'}</code>",
+            reply_markup=_package_panel_kb(pkg_id, pkg.location_id)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data == "location:delete")
+async def location_delete_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(DeleteLocation.choose_location)
+    await callback.message.edit_text(
+        "⚠️ Выберите локацию для удаления:",
+        reply_markup=locations_kb(locations, "del_loc_confirm", back_cb="menu:locations")
+    )
+    await callback.answer()
+
+
+@router.callback_query(DeleteLocation.choose_location, F.data.startswith("del_loc_confirm:"))
+async def location_delete_confirm(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Локация уже удалена.", show_alert=True)
+            return
+        packages_count = len(loc.packages)
+        partners_count = sum(len(pkg.partners) for pkg in loc.packages)
+        posts_count = sum(len(pkg.channel_posts) for pkg in loc.packages)
+        media_count = sum(len(pkg.media) for pkg in loc.packages)
+        await state.update_data(location_id=loc_id)
+        await state.set_state(DeleteLocation.confirm)
+        await callback.message.edit_text(
+            f"⚠️ <b>Удалить локацию {loc.emoji} {loc.name}?</b>\n\n"
+            "Будет удалено из базы:\n"
+            f"• пакетов: <b>{packages_count}</b>\n"
+            f"• партнёров: <b>{partners_count}</b>\n"
+            f"• привязок постов: <b>{posts_count}</b>\n"
+            f"• медиа: <b>{media_count}</b>\n\n"
+            "Посты в Telegram не удаляются, но бот перестанет их обновлять.",
+            reply_markup=confirm_kb(f"del_loc_do:{loc_id}", "location:delete")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(DeleteLocation.confirm, F.data.startswith("del_loc_do:"))
+async def location_delete_do(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        name = loc.name if loc else "—"
+        crud.delete_location(db, loc_id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await state.clear()
+        await notify_log_chat(callback.bot, f"🗑 [{admin_username or admin_id}] удалил локацию {name}")
+        await callback.message.edit_text(
+            f"✅ Локация <b>{name}</b> удалена.", reply_markup=locations_menu_kb()
+        )
+    except Exception as e:
+        db.rollback()
+        await callback.message.edit_text(f"❌ Ошибка: {e}", reply_markup=locations_menu_kb())
+    finally:
+        db.close()
+    await callback.answer()
+
+
+# ════════════════════════════════════════════════════════════
+# ПАКЕТЫ
+# ════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "package:add")
+async def package_add_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+
+    if not locations:
+        # Нет локаций — сразу создаём пакет без локации
+        await state.update_data(location_id=None)
+        await state.set_state(AddPackage.enter_name)
+        await callback.message.edit_text(
+            "📦 Введите название пакета (будет создан без локации):",
+            reply_markup=cancel_kb("menu:packages")
+        )
+        await callback.answer()
+        return
+
+    await state.set_state(AddPackage.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию (или создайте пакет без локации):",
+        reply_markup=locations_kb(locations, "pkg_loc", back_cb="menu:packages",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(AddPackage.choose_location, F.data.startswith("pkg_loc:"))
+async def package_add_location(callback: CallbackQuery, state: FSMContext):
+    loc_id_raw = int(callback.data.split(":")[1])
+    loc_id = None if loc_id_raw == 0 else loc_id_raw
+    await state.update_data(location_id=loc_id)
+    await state.set_state(AddPackage.enter_name)
+    await callback.message.edit_text(
+        "📦 Введите название пакета/категории:",
+        reply_markup=cancel_kb("back:pkg:location")
+    )
+    await callback.answer()
+
+
+@router.message(AddPackage.enter_name)
+async def package_add_name(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    await state.update_data(name=message.text.strip())
+    await state.set_state(AddPackage.enter_emoji)
+    await message.answer("Пакет: <b>" + message.text.strip() + "</b>\n\nОтправьте эмодзи (например: 🏠):", reply_markup=skip_kb("back:pkg:name"))
+
+
+@router.callback_query(AddPackage.enter_emoji, F.data == "skip")
+async def package_add_emoji_skip(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(emoji="🏠")
+    await state.set_state(AddPackage.enter_header)
+    await callback.message.edit_text(
+        "📝 Шапка поста (HTML разрешён: <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code>, <code>&lt;a href&gt;</code>).\nПропустите если не нужна:",
+        reply_markup=skip_kb("back:pkg:emoji")
+    )
+    await callback.answer()
+
+
+@router.message(AddPackage.enter_emoji)
+async def package_add_emoji(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    await state.update_data(emoji=message.text.strip())
+    await state.set_state(AddPackage.enter_header)
+    await message.answer(
+        "📝 Шапка поста (HTML разрешён). Пропустите если не нужна:",
+        reply_markup=skip_kb("back:pkg:emoji")
+    )
+
+
+@router.callback_query(AddPackage.enter_header, F.data == "skip")
+async def package_add_header_skip(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(header="")
+    await state.set_state(AddPackage.enter_footer)
+    await callback.message.edit_text(
+        "📝 Подвал поста (HTML разрешён). Пропустите если не нужен:",
+        reply_markup=skip_kb("back:pkg:header")
+    )
+    await callback.answer()
+
+
+@router.message(AddPackage.enter_header)
+async def package_add_header(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    # Сохраняем с HTML
+    html_text = message.html_text
+    await state.update_data(header=html_text)
+    await state.set_state(AddPackage.enter_footer)
+    await message.answer("📝 Подвал поста (HTML разрешён). Пропустите если не нужен:", reply_markup=skip_kb("back:pkg:header"))
+
+
+@router.callback_query(AddPackage.enter_footer, F.data == "skip")
+async def package_add_footer_skip(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(footer="")
+    await _save_package(callback.message, state, callback.from_user)
+    await callback.answer()
+
+
+@router.message(AddPackage.enter_footer)
+async def package_add_footer(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    # Сохраняем с HTML
+    html_text = message.html_text
+    await state.update_data(footer=html_text)
+    await _save_package(message, state, message.from_user)
+
+
+async def _save_package(message: Message, state: FSMContext, user):
+    admin_id, admin_username = get_admin_info(user)
+    data = await state.get_data()
+    db = SessionLocal()
+    try:
+        pkg = crud.create_package(
+            db, location_id=data["location_id"], name=data["name"],
+            emoji=data.get("emoji", "🏠"),
+            header=data.get("header", ""), footer=data.get("footer", ""),
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        db.commit()
+        await state.clear()
+        await notify_log_chat(
+            message.bot,
+            f"📦 [{admin_username or admin_id}] создал пакет\n"
+            f"Пакет: {format_package_ref(pkg)}"
+        )
+        await message.answer(
+            reply_markup=packages_menu_kb()
+        )
+    except Exception as e:
+        db.rollback()
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=packages_menu_kb())
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data == "package:list")
+async def package_list(callback: CallbackQuery):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        locations = crud.get_locations(db)
+        lines = ["📦 <b>Все пакеты:</b>"]
+        for loc in locations:
+            lines.append(f"\n{loc.emoji} <b>{loc.name}</b>")
+            pkgs = crud.get_packages(db, loc.id)
+            for pkg in pkgs:
+                active = sum(1 for p in pkg.partners if p.is_active)
+                total = len(pkg.partners)
+                posts = len(pkg.channel_posts)
+                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {active}/{total} активных, {posts} постов)")
+            if not pkgs:
+                lines.append("  — пакетов нет")
+        no_loc_pkgs = crud.get_packages_no_location(db)
+        if no_loc_pkgs:
+            lines.append("\n📦 <b>Без локации</b>")
+            for pkg in no_loc_pkgs:
+                active = sum(1 for p in pkg.partners if p.is_active)
+                total = len(pkg.partners)
+                posts = len(pkg.channel_posts)
+                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {active}/{total} активных, {posts} постов)")
+    finally:
+        db.close()
+    await callback.message.edit_text("\n".join(lines), reply_markup=packages_menu_kb())
+    await callback.answer()
+
+
+# ════════════════════════════════════════════════════════════
+# РЕДАКТИРОВАНИЕ ШАБЛОНА + ПРЕДПРОСМОТР
+# ════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "package:edit_template")
+async def pkg_edit_template_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(EditTemplate.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "etpl_loc", back_cb="menu:packages",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(EditTemplate.choose_location, F.data.startswith("etpl_loc:"))
+async def pkg_edit_template_loc(callback: CallbackQuery, state: FSMContext):
+    loc_id_raw = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.update_data(location_id=loc_id_raw)
+    await state.set_state(EditTemplate.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(packages, "etpl_pkg", back_cb="back:etpl:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(EditTemplate.choose_package, F.data.startswith("etpl_pkg:"))
+async def pkg_edit_template_pkg(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    await state.update_data(package_id=pkg_id)
+    await state.set_state(EditTemplate.choose_part)
+    await callback.message.edit_text(
+        "Что редактировать?",
+        reply_markup=template_part_kb(back_cb="back:etpl:package")
+    )
+    await callback.answer()
+
+
+@router.callback_query(EditTemplate.choose_part, F.data.startswith("tpl:"))
+async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
+    part = callback.data.split(":")[1]
+    await state.update_data(part=part)
+    data = await state.get_data()
+    pkg_id = data["package_id"]
+    
+    db = SessionLocal()
+    package = crud.get_package(db, pkg_id)
+    db.close()
+    
+    await state.set_state(EditTemplate.enter_text)
+    part_name = {"header": "шапку", "footer": "подвал",
+                 "partner_template": "формат строки партнёра"}.get(part, part)
+    if part == "partner_template":
+        current_text = package.partner_line_template or ""
+        default_tpl = "{username}\nID {id} с {date}"
+        display_tpl = current_text if current_text else default_tpl
+        hint = (
+            "🧩 Введите шаблон строки партнёра.\n\n"
+            "Доступные переменные:\n"
+            "  <code>{username}</code> — @юзернейм\n"
+            "  <code>{id}</code> — Telegram ID (строки с {id} удаляются если ID нет)\n"
+            "  <code>{date}</code> — дата начала (ММ.ГГГГ или ДД.ММ.ГГГГ)\n\n"
+            "Переносы строк работают как обычно.\n\n"
+            "Текущий шаблон:\n<code>" + display_tpl + "</code>"
+        )
+        await callback.message.edit_text(hint, reply_markup=cancel_kb("back:etpl:part"))
+        await callback.answer()
+        return
+
+    current_text = package.header_text if part == "header" else package.footer_text
+    
+    msg_text = f"📝 Введите новый текст для <b>{part_name}</b>:\n<i>HTML поддерживается: &lt;b&gt;, &lt;i&gt;, &lt;a href&gt;, &lt;code&gt;</i>\n\n"
+    if current_text:
+        msg_text += f"Текущий текст:\n{_template_text_preview(current_text)}"
+    else:
+        msg_text += "Сейчас текст пуст."
+        
+    await callback.message.edit_text(
+        msg_text,
+        reply_markup=cancel_kb("back:etpl:part")
+    )
+    await callback.answer()
+
+
+@router.message(EditTemplate.enter_text)
+async def pkg_edit_template_text(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    html_text = message.html_text
+    await state.update_data(new_text=html_text)
+
+    # Показываем предпросмотр
+    data = await state.get_data()
+    pkg_id = data["package_id"]
+    part = data["part"]
+
+    db = SessionLocal()
+    try:
+        package = crud.get_package(db, pkg_id)
+        db.refresh(package)
+        # Строим временный текст с новым значением
+        html_text = message.html_text
+        temp_header = html_text if part == "header" else package.header_text
+        temp_footer = html_text if part == "footer" else package.footer_text
+        temp_partner_template = message.text if part == "partner_template" else package.partner_line_template
+
+        class TempPkg:
+            header_text = temp_header
+            footer_text = temp_footer
+            partner_line_template = temp_partner_template
+            name = package.name
+            partners = [p for p in package.partners if p.is_active]
+
+        preview_text = build_post_text(TempPkg(), TempPkg.partners, for_aiogram=True)
+    finally:
+        db.close()
+
+    await state.set_state(EditTemplate.confirm_apply)
+    await message.answer(f"🔍 <b>Предпросмотр поста ({len(preview_text)} симв.):</b>")
+    await message.answer(
+        preview_text or "Пост пуст.",
+        reply_markup=preview_confirm_kb(
+            apply_data=f"tpl_apply:{pkg_id}",
+            edit_again_data=f"tpl_edit_again:{pkg_id}"
+        )
+    )
+
+
+@router.callback_query(EditTemplate.confirm_apply, F.data.startswith("tpl_apply:"))
+async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    data = await state.get_data()
+    pkg_id = data["package_id"]
+    part = data["part"]
+    new_text = data["new_text"]
+
+    db = SessionLocal()
+    try:
+        if part == "partner_template":
+            kwargs = {"partner_line_template": new_text}
+        else:
+            kwargs = {part: new_text}
+        pkg = crud.update_package_template(db, pkg_id, admin_id=admin_id,
+                                           admin_username=admin_username, **kwargs)
+        db.commit()
+        db.refresh(pkg)
+        channel_posts = crud.get_channel_posts(db, pkg.id)
+
+        await state.clear()
+        await notify_log_chat(
+            callback.bot,
+            f"✏️ [{admin_username or admin_id}] обновил шаблон пакета\n"
+            f"Пакет: {format_package_ref(pkg)}\n"
+            f"Поле: <code>{part}</code>"
+        )
+        await callback.message.edit_text(
+            f"✅ Шаблон пакета <b>{pkg.name}</b> обновлён!",
+            reply_markup=_package_panel_kb(pkg.id, pkg.location_id)
+            if data.get("template_back_cb", "").startswith("pkg_panel:")
+            else packages_menu_kb()
+        )
+        if channel_posts:
+            await update_package_posts(pkg, channel_posts)
+    except Exception as e:
+        db.rollback()
+        await callback.message.edit_text(f"❌ Ошибка: {e}", reply_markup=packages_menu_kb())
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(EditTemplate.confirm_apply, F.data.startswith("tpl_edit_again:"))
+async def pkg_edit_template_again(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    part = data.get("part", "header")
+    label = {"header": "шапку", "footer": "подвал",
+             "partner_template": "формат партнёра"}.get(part, part)
+    await state.set_state(EditTemplate.enter_text)
+    await callback.message.edit_text(
+        f"📝 Введите новый текст для <b>{label}</b> (попробуйте снова):",
+        reply_markup=cancel_kb("menu:packages")
+    )
+    await callback.answer()
+
+
+# ── Перемещение пакета ────────────────────────────────────────
+
+@router.callback_query(F.data == "package:move")
+async def package_move_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    if not locations:
+        await callback.answer("❌ Сначала создайте локацию!", show_alert=True)
+        return
+    await state.set_state(MovePackage.choose_location_from)
+    await callback.message.edit_text(
+        "📍 Выберите локацию, из которой хотите переместить пакет:",
+        reply_markup=locations_kb(locations, "mv_pkg_loc", back_cb="menu:packages",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+@router.callback_query(MovePackage.choose_location_from, F.data.startswith("mv_pkg_loc:"))
+async def package_move_location_from(callback: CallbackQuery, state: FSMContext):
+    loc_id_raw = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    if not packages:
+        await callback.answer("В этой локации нет пакетов.", show_alert=True)
+        return
+    await state.update_data(loc_from=None if loc_id_raw == 0 else loc_id_raw)
+    await state.set_state(MovePackage.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет, который хотите переместить:",
+        reply_markup=packages_kb(packages, "mv_pkg", back_cb="back:mv_pkg:from_loc")
+    )
+    await callback.answer()
+
+@router.callback_query(MovePackage.choose_package, F.data.startswith("mv_pkg:"))
+async def package_move_choose_pkg(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    await state.update_data(package_id=pkg_id)
+    
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    
+    await state.set_state(MovePackage.choose_location_to)
+    await callback.message.edit_text(
+        "🎯 Выберите новую локацию (куда переместить):",
+        reply_markup=locations_kb(locations, "mv_pkg_to",
+                                  back_cb="back:mv_pkg:from_loc",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+@router.callback_query(MovePackage.choose_location_to, F.data.startswith("mv_pkg_to:"))
+async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
+    loc_to_raw = int(callback.data.split(":")[1])
+    loc_to = None if loc_to_raw == 0 else loc_to_raw
+    data = await state.get_data()
+    pkg_id = data["package_id"]
+
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+
+    admin_id, admin_username = get_admin_info(callback.from_user)
+
+    pkg = crud.get_package(db, pkg_id)
+    if pkg:
+        old_location_id = pkg.location_id
+        pkg.location_id = loc_to
+        crud.log(
+            db, admin_id=admin_id, admin_username=admin_username,
+            entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
+            action="update", old_value={"location_id": old_location_id},
+            new_value={"location_id": loc_to}, package_id=pkg.id
+        )
+        db.commit()
+        db.refresh(pkg)
+        await notify_log_chat(
+            callback.bot,
+            f"↕️ [{admin_username or admin_id}] переместил пакет\n"
+            f"Пакет: {format_package_ref(pkg)}"
+        )
+        await callback.message.edit_text(
+            f"✅ Пакет <b>{pkg.name}</b> перемещён в {loc_label}!",
+            reply_markup=cancel_kb("menu:packages")
+        )
+    else:
+        await callback.message.edit_text("❌ Пакет не найден.", reply_markup=cancel_kb("menu:packages"))
+
+    db.close()
+    await state.clear()
+    await callback.answer()
+
+# ── Удаление пакета ───────────────────────────────────────────
+
+@router.callback_query(F.data == "package:delete")
+async def package_delete_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(DeletePackage.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "del_pkg_loc", back_cb="menu:packages",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(DeletePackage.choose_location, F.data.startswith("del_pkg_loc:"))
+async def package_delete_location(callback: CallbackQuery, state: FSMContext):
+    loc_id_raw = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.update_data(location_id=loc_id_raw)
+    await state.set_state(DeletePackage.choose_package)
+    await callback.message.edit_text(
+        "⚠️ Выберите пакет для удаления:",
+        reply_markup=packages_kb(packages, "del_pkg_confirm", back_cb="back:del_pkg:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(DeletePackage.choose_package, F.data.startswith("del_pkg_confirm:"))
+async def package_delete_confirm(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        if not pkg:
+            await callback.answer("Пакет уже удалён.", show_alert=True)
+            return
+        await state.update_data(package_id=pkg_id)
+        await state.set_state(DeletePackage.confirm)
+        await callback.message.edit_text(
+            f"⚠️ <b>Удалить пакет {format_package_ref(pkg)}?</b>\n\n"
+            "Будет удалено из базы:\n"
+            f"• партнёров: <b>{len(pkg.partners)}</b>\n"
+            f"• привязок постов: <b>{len(pkg.channel_posts)}</b>\n"
+            f"• медиа: <b>{len(pkg.media)}</b>\n\n"
+            "Посты в Telegram не удаляются, но бот перестанет их обновлять.",
+            reply_markup=confirm_kb(f"del_pkg_do:{pkg_id}", "back:del_pkg:location")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(DeletePackage.confirm, F.data.startswith("del_pkg_do:"))
+async def package_delete_do(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    db = SessionLocal()
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        package_ref = format_package_ref(pkg) if pkg else f"ID {pkg_id}"
+        name = pkg.name if pkg else str(pkg_id)
+        crud.delete_package(db, pkg_id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await state.clear()
+        await notify_log_chat(
+            callback.bot,
+            f"🗑 [{admin_username or admin_id}] удалил пакет\n"
+            f"Пакет: {package_ref}"
+        )
+        await callback.message.edit_text(
+            f"✅ Пакет <b>{name}</b> удалён.", reply_markup=packages_menu_kb()
+        )
+    except Exception as e:
+        db.rollback()
+        await callback.message.edit_text(f"❌ Ошибка: {e}", reply_markup=packages_menu_kb())
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("pkgact:"))
+async def package_panel_action(callback: CallbackQuery, state: FSMContext):
+    _, action, pkg_id_raw = callback.data.split(":")
+    pkg_id = int(pkg_id_raw)
+    db = SessionLocal()
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        if not pkg:
+            await callback.answer("Пакет не найден.", show_alert=True)
+            return
+
+        await state.update_data(package_id=pkg_id, package_ids=[pkg_id], location_id=pkg.location_id or 0)
+
+        if action == "partners":
+            partners = crud.get_partners(db, pkg_id)
+            lines = [f"👥 <b>Партнёры: {format_package_ref(pkg)}</b>"]
+            if not partners:
+                lines.append("\nПартнёров нет.")
+            else:
+                for partner in partners[:80]:
+                    status = "✅" if partner.is_active else "❌"
+                    tg_id = f" / ID {partner.telegram_id}" if partner.telegram_id else ""
+                    lines.append(
+                        f"{status} {partner.username}{tg_id}\n"
+                        f"   с {partner.start_date.strftime('%d.%m.%Y')} до {partner.end_date.strftime('%d.%m.%Y')}"
+                    )
+                if len(partners) > 80:
+                    lines.append(f"\n... ещё {len(partners) - 80}.")
+            await callback.message.edit_text(
+                "\n".join(lines),
+                reply_markup=_package_panel_kb(pkg_id, pkg.location_id)
+            )
+            await callback.answer()
+            return
+
+        if action == "bind":
+            await state.set_state(BindPost.enter_link)
+            await callback.message.edit_text(
+                f"📌 <b>Привязка поста</b>\nПакет: {format_package_ref(pkg)}\n\n"
+                "Отправьте ссылку на пост или введите вручную:\n"
+                "• <code>https://t.me/channel/123</code>\n"
+                "• <code>https://t.me/c/1234567890/123</code>",
+                reply_markup=post_link_or_manual_kb(back_cb=f"pkg_panel:{pkg_id}")
+            )
+            await callback.answer()
+            return
+
+        if action == "preview":
+            text = build_post_text(pkg, [p for p in pkg.partners if p.is_active], for_aiogram=True)
+            await callback.message.edit_text(
+                f"🔍 <b>Предпросмотр: {format_package_ref(pkg)} ({len(text)} симв.)</b>"
+            )
+            await callback.message.answer(text or "Пост пуст.", reply_markup=_package_panel_kb(pkg_id, pkg.location_id))
+            await callback.answer()
+            return
+
+        if action == "posts":
+            posts = crud.get_channel_posts(db, pkg_id)
+            lines = [f"ℹ️ <b>Посты: {format_package_ref(pkg)}</b>"]
+            if not posts:
+                lines.append("\nПосты не привязаны.")
+            else:
+                for post in posts:
+                    lines.append(f"• {format_post_ref(post.channel_id, post.message_id)}")
+            await callback.message.edit_text("\n".join(lines), reply_markup=_package_panel_kb(pkg_id, pkg.location_id))
+            await callback.answer()
+            return
+
+        if action == "template":
+            await state.update_data(template_back_cb=f"pkg_panel:{pkg_id}")
+            await state.set_state(EditTemplate.choose_part)
+            await callback.message.edit_text(
+                f"✏️ <b>Шаблон: {format_package_ref(pkg)}</b>\n\nЧто редактировать?",
+                reply_markup=template_part_kb(back_cb=f"pkg_panel:{pkg_id}")
+            )
+            await callback.answer()
+            return
+
+        if action == "admin":
+            await state.update_data(admin_back_package_id=pkg_id)
+            await state.set_state(SetPackageAdmin.enter_admin_id)
+            await callback.message.edit_text(
+                f"🔔 <b>Админ уведомлений</b>\nПакет: {format_package_ref(pkg)}\n\n"
+                f"Сейчас: <code>{pkg.notification_admin_id or 'не назначен'}</code>\n\n"
+                "Введите Telegram ID нового администратора или <code>0</code>, чтобы убрать:",
+                reply_markup=cancel_kb(f"pkg_panel:{pkg_id}")
+            )
+            await callback.answer()
+            return
+
+        if action == "delete":
+            await state.set_state(DeletePackage.confirm)
+            await callback.message.edit_text(
+                f"⚠️ <b>Удалить пакет {format_package_ref(pkg)}?</b>\n\n"
+                "Будет удалено из базы:\n"
+                f"• партнёров: <b>{len(pkg.partners)}</b>\n"
+                f"• привязок постов: <b>{len(pkg.channel_posts)}</b>\n"
+                f"• медиа: <b>{len(pkg.media)}</b>\n\n"
+                "Посты в Telegram не удаляются, но бот перестанет их обновлять.",
+                reply_markup=confirm_kb(f"del_pkg_do:{pkg_id}", f"pkg_panel:{pkg_id}")
+            )
+            await callback.answer()
+            return
+    finally:
+        db.close()
+    await callback.answer()
+
+
+# ════════════════════════════════════════════════════════════
+# ПОСТЫ В КАНАЛАХ
+# ════════════════════════════════════════════════════════════
+
+@router.callback_query(F.data == "post:bind")
+async def post_bind_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(BindPost.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию пакета:",
+        reply_markup=locations_kb(locations, "bind_loc", back_cb="menu:posts",
+                                  include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(BindPost.choose_package, F.data == "bind_pkg_by_id")
+async def post_bind_by_id_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(BindPost.enter_package_id)
+    await callback.message.edit_text(
+        "🔢 Введите ID пакетов из PostgreSQL для выбранной локации.\n"
+        "Можно несколько через запятую: <code>22, 7, 1</code>",
+        reply_markup=cancel_kb("back:bind:package")
+    )
+    await callback.answer()
+
+
+@router.message(BindPost.enter_package_id)
+async def post_bind_package_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = message.text.strip()
+    package_ids_raw = [int(x) for x in re.findall(r"\d+", text)]
+    package_ids_raw = list(dict.fromkeys(package_ids_raw))
+    if not package_ids_raw:
+        db.close()
+        await message.answer("❌ Введите один или несколько ID пакетов через запятую:", reply_markup=cancel_kb("menu:posts"))
+        return
+
+    found_packages = []
+    missing_ids = []
+    for package_id_raw in package_ids_raw:
+        package = crud.get_package_by_source_pg_id(db, package_id_raw)
+        if package:
+            found_packages.append(package)
+        else:
+            missing_ids.append(package_id_raw)
+    package_refs = [format_package_ref(package) for package in found_packages]
+    package_ids = [package.id for package in found_packages]
+    db.close()
+    if not found_packages:
+        await message.answer(
+            f"❌ Пакеты не найдены: <code>{', '.join(map(str, missing_ids or package_ids_raw))}</code>",
+            reply_markup=posts_menu_kb()
+        )
+        await state.clear()
+        return
+
+    if len(found_packages) > 1:
+        await state.clear()
+        missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
+        await message.answer(
+            "✅ Нашёл несколько пакетов по введённым ID.\n"
+            "Но один Telegram-пост можно привязать только к одному пакету, иначе автообновления будут перетирать текст.\n\n"
+            "Найденные пакеты:\n"
+            + "\n".join(f"• {ref}" for ref in package_refs)
+            + missing_note,
+            reply_markup=posts_menu_kb()
+        )
+        return
+
+    await state.update_data(package_id=package_ids[0], package_ids=package_ids)
+    await state.set_state(BindPost.enter_link)
+    missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
+    await message.answer(
+        f"✅ Найдено пакетов: {len(found_packages)}\n"
+        + "\n".join(f"• {ref}" for ref in package_refs)
+        + missing_note
+        + "\n\n"
+        "🔗 Отправьте ссылку на пост или введите вручную:\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/123</code>",
+        reply_markup=post_link_or_manual_kb(back_cb="menu:posts")
+    )
+
+
+@router.callback_query(BindPost.choose_location, F.data.startswith("bind_loc:"))
+async def post_bind_location(callback: CallbackQuery, state: FSMContext):
+    loc_id_raw = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.update_data(location_id=loc_id_raw)
+    await state.set_state(BindPost.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(
+            packages, "bind_pkg", back_cb="back:bind:location",
+            extra_buttons=_bind_package_id_button()
+        )
+    )
+    await callback.answer()
+
+
+@router.callback_query(BindPost.choose_package, F.data.startswith("bind_pkg:"))
+async def post_bind_package(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    await state.update_data(package_id=pkg_id, package_ids=[pkg_id])
+    await state.set_state(BindPost.enter_link)
+    await callback.message.edit_text(
+        "🔗 Отправьте ссылку на пост или введите вручную:\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/123</code>",
+        reply_markup=post_link_or_manual_kb(back_cb="back:bind:package")
+    )
+    await callback.answer()
+
+
+@router.message(BindPost.enter_link)
+async def post_bind_link(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+
+    result = parse_post_link(message.text)
+    if result:
+        channel_id, msg_id = result
+        await state.update_data(channel_id=channel_id, message_id=msg_id)
+        await message.answer("⏳ Определяю тип поста и привязываю...")
+        result_text = await _complete_post_bind(message.bot, message.from_user, state)
+        await message.answer(result_text, reply_markup=posts_menu_kb())
+    else:
+        await message.answer(
+            "❌ Не удалось распознать ссылку. Попробуйте ввести вручную:",
+            reply_markup=post_link_or_manual_kb(back_cb="back:bind:package")
+        )
+
+
+@router.callback_query(BindPost.enter_link, F.data == "bind:manual")
+async def post_bind_manual_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(BindPost.enter_channel)
+    await callback.message.edit_text(
+        "🔗 Отправьте <b>ID канала</b> (например: <code>-1001234567890</code>):",
+        reply_markup=cancel_kb("back:bind:package")
+    )
+    await callback.answer()
+
+
+@router.message(BindPost.enter_channel)
+async def post_bind_channel(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    await state.update_data(channel_id=message.text.strip())
+    await state.set_state(BindPost.enter_message_id)
+    await message.answer(
+        "Отправьте <b>ID поста</b> в этом канале (число, например <code>1234</code>):",
+        reply_markup=cancel_kb("back:bind_post:channel")
+    )
+
+
+@router.message(BindPost.enter_message_id)
+async def post_bind_message_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    if not message.text.strip().lstrip("-").isdigit():
+        await message.answer("❌ ID — число:", reply_markup=cancel_kb("back:bind_post:channel"))
+        return
+    await state.update_data(message_id=int(message.text.strip()))
+    await message.answer("⏳ Определяю тип поста и привязываю...")
+    result_text = await _complete_post_bind(message.bot, message.from_user, state)
+    await message.answer(result_text, reply_markup=posts_menu_kb())
+
+
+async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
+    import asyncio
+    from userbot.editor import get_post_info
+
+    admin_id, admin_username = get_admin_info(from_user)
+    data = await state.get_data()
+    package_ids = data.get("package_ids") or [data["package_id"]]
+    post_info = None
+    detect_note = ""
+
+    try:
+        post_info = await asyncio.wait_for(
+            get_post_info(data["channel_id"], data["message_id"]),
+            timeout=20.0
+        )
+    except asyncio.TimeoutError:
+        detect_note = "\n⚠️ Таймаут определения типа поста. Сохранил как текстовый пост."
+    except Exception as e:
+        detect_note = f"\n⚠️ Не удалось определить тип поста: {e}. Сохранил как текстовый пост."
+
+    has_media = bool(post_info and post_info.get("has_media"))
+
+    db = SessionLocal()
+    try:
+        if len(package_ids) > 1:
+            package_refs = []
+            for package_id in package_ids:
+                package = crud.get_package(db, package_id)
+                if package:
+                    package_refs.append(format_package_ref(package))
+            await state.clear()
+            return (
+                "❌ Один Telegram-пост нельзя привязать сразу к нескольким пакетам.\n\n"
+                "Иначе при автообновлении пакеты будут перетирать текст друг друга в одном и том же посте.\n\n"
+                "Выбранные пакеты:\n"
+                + "\n".join(f"• {ref}" for ref in package_refs)
+                + "\n\nСоздайте отдельный пост для каждого пакета или используйте несколько постов внутри одного пакета для разбиения по лимиту."
+            )
+
+        existing_post = crud.get_channel_post_by_msg(db, data["channel_id"], data["message_id"])
+        if existing_post and any(package_id != existing_post.package_id for package_id in package_ids):
+            existing_package = crud.get_package(db, existing_post.package_id)
+            await state.clear()
+            return (
+                "❌ Этот Telegram-пост уже привязан к другому пакету.\n\n"
+                f"Пост: {format_post_ref(data['channel_id'], data['message_id'])}\n"
+                f"Текущий пакет: {format_package_ref(existing_package)}\n\n"
+                "Один и тот же пост нельзя привязывать к разным пакетам: при обновлениях они будут перетирать текст друг друга."
+            )
+
+        packages = []
+        for package_id in package_ids:
+            existing_same_package = (
+                db.query(crud.ChannelPost)
+                .filter(
+                    crud.ChannelPost.package_id == package_id,
+                    crud.ChannelPost.channel_id == data["channel_id"],
+                    crud.ChannelPost.message_id == data["message_id"],
+                )
+                .first()
+            )
+            if existing_same_package:
+                if existing_same_package.has_media != has_media:
+                    existing_same_package.has_media = has_media
+                package = crud.get_package(db, package_id)
+                if package:
+                    packages.append(package)
+                continue
+            crud.add_channel_post(
+                db, package_id=package_id,
+                channel_id=data["channel_id"], message_id=data["message_id"],
+                has_media=has_media,
+                admin_id=admin_id, admin_username=admin_username,
+            )
+            package = crud.get_package(db, package_id)
+            if package:
+                packages.append(package)
+        package_refs = [format_package_ref(package) for package in packages]
+        post_ref = format_post_ref(data["channel_id"], data["message_id"])
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        await state.clear()
+        return f"❌ Ошибка: {e}"
+    finally:
+        db.close()
+
+    await state.clear()
+    media_note = " (с медиа 🖼)" if has_media else " (только текст 📝)"
+    await notify_log_chat(
+        bot,
+        f"📌 [{admin_username or admin_id}] привязал пост {post_ref}\n"
+        f"Пакетов: {len(package_refs)}{media_note}\n"
+        + "\n".join(f"• {ref}" for ref in package_refs)
+    )
+
+    # Пытаемся получить текст поста и импортировать существующих партнёров
+    import_note = ""
+    try:
+        if post_info and post_info.get("text"):
+            db2 = SessionLocal()
+            tpl_parts = []
+            import_summaries = []
+            try:
+                result = None
+                for package_id in package_ids:
+                    pkg = crud.get_package(db2, package_id)
+                    pkg_label = format_package_ref(pkg) if pkg else f"ID {package_id}"
+                    existing_partners_count = len(crud.get_partners(db2, package_id))
+                    if pkg and pkg.source_pg_id:
+                        result = {'added': [], 'skipped': [], 'parsed': 0, 'skipped_pg_package': True}
+                        import_summaries.append(
+                            f"• {pkg_label}: автоимпорт отключён для PostgreSQL-пакетов"
+                        )
+                    elif existing_partners_count:
+                        result = {'added': [], 'skipped': [], 'parsed': 0, 'skipped_existing_package': True}
+                        import_summaries.append(
+                            f"• {pkg_label}: автоимпорт пропущен, в пакете уже есть партнёры ({existing_partners_count})"
+                        )
+                    else:
+                        result = crud.import_partners_from_post_text(
+                            db2, package_id, post_info["text"],
+                            admin_id=admin_id, admin_username=admin_username
+                        )
+                        import_summaries.append(
+                            f"• {pkg_label}: найдено {result['parsed']}, добавлено {len(result['added'])}, уже были {len(result['skipped'])}"
+                        )
+                    # Авто-импорт шапки/подвала если в пакете ещё пусто
+                    if pkg and (not pkg.header_text or not pkg.footer_text):
+                        ext_header, ext_footer = crud.extract_header_footer_from_post(post_info["text"])
+                        changed_parts = []
+                        if not pkg.header_text and ext_header:
+                            pkg.header_text = ext_header
+                            changed_parts.append("шапка")
+                        if not pkg.footer_text and ext_footer:
+                            pkg.footer_text = ext_footer
+                            changed_parts.append("подвал")
+                        if changed_parts:
+                            tpl_parts.append(f"{pkg_label}: {', '.join(changed_parts)}")
+                db2.commit()
+            finally:
+                db2.close()
+            if result and (result.get("skipped_pg_package") or result.get("skipped_existing_package")):
+                import_note = (
+                    f"\n\n📥 <b>Импорт партнёров из поста:</b>\n"
+                    + "\n".join(import_summaries)
+                )
+            elif not result or result["parsed"] == 0:
+                import_note = "\n\n⚠️ Партнёры в тексте поста не найдены (нет строк вида @username)."
+            else:
+                import_note = (
+                    f"\n\n📥 <b>Импорт партнёров из поста:</b>\n"
+                    + "\n".join(import_summaries)
+                )
+                if any("добавлено 0" not in summary for summary in import_summaries):
+                    import_note += "\n⚠️ Проверьте даты окончания у импортированных партнёров!"
+            if tpl_parts:
+                import_note += f"\n📋 Из поста в пакет импортированы: {', '.join(tpl_parts)}"
+        else:
+            import_note = "\n\n⚠️ Не удалось получить текст поста (userbot не настроен или ошибка доступа)."
+    except asyncio.TimeoutError:
+        import_note = "\n\n⚠️ Таймаут получения поста. Партнёры не импортированы, добавьте вручную."
+    except Exception as e:
+        import_note = f"\n\n⚠️ Ошибка импорта партнёров: {e}"
+
+    return (
+        f"✅ Пост привязан{media_note}!\n"
+        f"Канал: <code>{data['channel_id']}</code>\n"
+        f"Message ID: <code>{data['message_id']}</code>\n"
+        f"Пакетов: {len(package_refs)}"
+        f"{detect_note}"
+        f"{import_note}"
+    )
+
+
+@router.callback_query(BindPost.confirm_media, F.data.startswith("bind_media:"))
+async def post_bind_media_confirm(callback: CallbackQuery, state: FSMContext):
+    result_text = await _complete_post_bind(callback.bot, callback.from_user, state)
+    await callback.message.edit_text(result_text, reply_markup=posts_menu_kb())
+    await callback.answer()
+
+
+# ── Step Back Handlers ──────────────────────────────────────
+
+@router.callback_query(F.data.startswith("back:add_location:"))
+async def back_add_location(callback: CallbackQuery, state: FSMContext):
+    step = callback.data.split(":")[2]
+    if step == "name":
+        await state.set_state(AddLocation.enter_name)
+        await callback.message.edit_text("📍 Введите название новой локации (города):", reply_markup=cancel_kb("menu:locations"))
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:pkg:location")
+async def back_pkg_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(AddPackage.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "pkg_loc", back_cb="menu:packages", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:pkg:name")
+async def back_pkg_name(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(AddPackage.enter_name)
+    await callback.message.edit_text(
+        "📦 Введите название пакета/категории:",
+        reply_markup=cancel_kb("back:pkg:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:pkg:emoji")
+async def back_pkg_emoji(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    name = data.get("name", "пакет")
+    await state.set_state(AddPackage.enter_emoji)
+    await callback.message.edit_text(
+        f"Пакет: <b>{name}</b>\n\nОтправьте эмодзи (например: 🏠):",
+        reply_markup=skip_kb("back:pkg:name")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:pkg:header")
+async def back_pkg_header(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(AddPackage.enter_header)
+    await callback.message.edit_text(
+        "📝 Шапка поста (HTML разрешён: <code>&lt;b&gt;</code>, <code>&lt;i&gt;</code>, <code>&lt;a href&gt;</code>).\nПропустите если не нужна:",
+        reply_markup=skip_kb("back:pkg:emoji")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:etpl:location")
+async def back_etpl_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(EditTemplate.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "etpl_loc", back_cb="menu:packages", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:etpl:package")
+async def back_etpl_package(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    loc_id_raw = data.get("location_id", 0)
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.set_state(EditTemplate.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(packages, "etpl_pkg", back_cb="back:etpl:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:etpl:part")
+async def back_etpl_part(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(EditTemplate.choose_part)
+    await callback.message.edit_text(
+        "Что редактировать?",
+        reply_markup=template_part_kb(back_cb="back:etpl:package")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:del_pkg:location")
+async def back_del_pkg_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(DeletePackage.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию пакета для удаления:",
+        reply_markup=locations_kb(locations, "del_pkg_loc", back_cb="menu:packages", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:mv_pkg:from_loc")
+async def back_mv_pkg_from_loc(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(MovePackage.choose_location_from)
+    await callback.message.edit_text(
+        "📍 Выберите локацию (откуда переместить):",
+        reply_markup=locations_kb(locations, "mv_pkg_loc", back_cb="package:move", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:bind:location")
+async def back_bind_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(BindPost.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "bind_loc", back_cb="menu:posts", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:bind:package")
+async def back_bind_package(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    loc_id_raw = data.get("location_id", 0)
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.set_state(BindPost.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(
+            packages, "bind_pkg", back_cb="back:bind:location",
+            extra_buttons=_bind_package_id_button()
+        )
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:prev:location")
+async def back_prev_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(BindPost.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "prev_loc", back_cb="menu:posts", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:set_adm:location")
+async def back_set_adm_location(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(SetPackageAdmin.choose_location)
+    await callback.message.edit_text(
+        "Выберите локацию пакета:",
+        reply_markup=locations_kb(locations, "set_adm_loc", back_cb="menu:packages", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "back:set_adm:package")
+async def back_set_adm_package(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    loc_id_raw = data.get("location_id", 0)
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
+    db.close()
+    await state.set_state(SetPackageAdmin.choose_package)
+    await callback.message.edit_text(
+        "Выберите пакет:",
+        reply_markup=packages_kb(packages, "set_adm_pkg", back_cb="back:set_adm:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("back:bind_post:"))
+async def back_bind_post(callback: CallbackQuery, state: FSMContext):
+    step = callback.data.split(":")[2]
+    if step == "channel":
+        await state.set_state(BindPost.enter_channel)
+        await callback.message.edit_text(
+            "🔗 Отправьте <b>ID канала</b> (например: <code>-1001234567890</code>):",
+            reply_markup=cancel_kb("back:bind:package")
+        )
+    elif step == "message":
+        await state.set_state(BindPost.enter_message_id)
+        await callback.message.edit_text(
+            "Отправьте <b>ID поста</b> в этом канале (число, например <code>1234</code>):",
+            reply_markup=cancel_kb("back:bind_post:channel")
+        )
+    await callback.answer()
+
+
+@router.callback_query(F.data == "post:preview")
+async def post_preview_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(BindPost.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "prev_loc", back_cb="menu:posts", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(BindPost.choose_location, F.data.startswith("prev_loc:"))
+async def post_preview_location(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+    db.close()
+    await state.update_data(location_id=loc_id)
+    await state.set_state(BindPost.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(packages, "prev_pkg", back_cb="back:prev:location")
+    )
+    await callback.answer()
+
+
+@router.callback_query(BindPost.choose_package, F.data.startswith("prev_pkg:"))
+async def post_preview_package(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        package = crud.get_package(db, pkg_id)
+        db.refresh(package)
+        active = [p for p in package.partners if p.is_active]
+        # Для предпросмотра передаём for_aiogram=True, чтобы не ломать теги
+        text = build_post_text(package, active, for_aiogram=True)
+        media_count = len(package.media)
+    finally:
+        db.close()
+
+    media_note = f"\n🖼 Медиа: {media_count} файл(ов)" if media_count else ""
+    await state.clear()
+    await callback.message.answer(f"🔍 <b>Предпросмотр «{package.name}» ({len(text)} симв.):</b>{media_note}")
+    await callback.message.answer(text or "Пост пуст.", reply_markup=posts_menu_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "post:unbind")
+async def post_unbind_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(UnbindPost.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите локацию:",
+        reply_markup=locations_kb(locations, "unbind_loc", back_cb="menu:posts")
+    )
+    await callback.answer()
+
+
+@router.callback_query(UnbindPost.choose_location, F.data.startswith("unbind_loc:"))
+async def post_unbind_location(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = crud.get_packages(db, loc_id)
+    db.close()
+    await state.update_data(location_id=loc_id)
+    await state.set_state(UnbindPost.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(packages, "unbind_pkg", back_cb="menu:posts")
+    )
+    await callback.answer()
+
+
+@router.callback_query(UnbindPost.choose_package, F.data.startswith("unbind_pkg:"))
+async def post_unbind_package(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    posts = crud.get_channel_posts(db, pkg_id)
+    db.close()
+
+    if not posts:
+        await callback.answer("Нет привязанных постов!", show_alert=True)
+        return
+
+    await state.update_data(package_id=pkg_id)
+    await state.set_state(UnbindPost.choose_post)
+    await callback.message.edit_text(
+        "Выберите пост для отвязки:",
+        reply_markup=channel_posts_kb(posts, "unbind_post", back_cb="menu:posts")
+    )
+    await callback.answer()
+
+
+@router.callback_query(UnbindPost.choose_post, F.data.startswith("unbind_post:"))
+async def post_unbind_confirm(callback: CallbackQuery, state: FSMContext):
+    post_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        cp = db.query(crud.ChannelPost).filter(crud.ChannelPost.id == post_id).first()
+        if not cp:
+            await callback.answer("Пост уже отвязан.", show_alert=True)
+            return
+        package = crud.get_package(db, cp.package_id)
+        package_ref = format_package_ref(package)
+        post_ref = format_post_ref(cp.channel_id, cp.message_id)
+        await state.update_data(post_id=post_id)
+        await state.set_state(UnbindPost.confirm)
+        await callback.message.edit_text(
+            f"⚠️ <b>Отвязать пост?</b>\n\n"
+            f"Пост: {post_ref}\n"
+            f"Пакет: {package_ref}\n\n"
+            "Пост в Telegram не удаляется. Бот просто перестанет обновлять этот пост для выбранного пакета.",
+            reply_markup=confirm_kb(f"unbind_do:{post_id}", "menu:posts")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(UnbindPost.confirm, F.data.startswith("unbind_do:"))
+async def post_unbind_do(callback: CallbackQuery, state: FSMContext):
+    post_id = int(callback.data.split(":")[1])
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    db = SessionLocal()
+    try:
+        cp = db.query(crud.ChannelPost).filter(crud.ChannelPost.id == post_id).first()
+        if not cp:
+            await callback.answer("Пост уже отвязан.", show_alert=True)
+            await state.clear()
+            return
+        package = crud.get_package(db, cp.package_id)
+        package_ref = format_package_ref(package)
+        post_ref = format_post_ref(cp.channel_id, cp.message_id)
+        crud.remove_channel_post(db, post_id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await state.clear()
+        await notify_log_chat(
+            callback.bot,
+            f"❌ [{admin_username or admin_id}] отвязал пост {post_ref}\n"
+            f"Пакет: {package_ref}"
+        )
+        await callback.message.edit_text("✅ Пост отвязан.", reply_markup=posts_menu_kb())
+    except Exception as e:
+        db.rollback()
+        await callback.message.edit_text(f"❌ Ошибка: {e}", reply_markup=posts_menu_kb())
+    finally:
+        db.close()
+    await callback.answer()
+
+
+# ── Синхронизация с PostgreSQL ────────────────────────────────
+
+@router.callback_query(F.data == "menu:sync_pg")
+async def sync_pg_handler(callback: CallbackQuery):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+        
+    await callback.message.edit_text("⏳ Подключаюсь к БД и синхронизирую партнеров...")
+    await callback.answer()
+    
+    import asyncio
+    from database.postgres_sync import sync_partners_from_pg
+    
+    loop = asyncio.get_event_loop()
+    res = await loop.run_in_executor(None, sync_partners_from_pg, db)
+    db.close()
+    
+    if res.get("error"):
+        text = f"❌ Ошибка синхронизации: {res['error']}"
+    else:
+        text = f"✅ Синхронизация завершена!\nДобавлено: {res.get('added', 0)} | Обновлено: {res.get('updated', 0)}"
+        await notify_log_chat(callback.bot, f"🔄 [{callback.from_user.username or callback.from_user.id}] запустил синк с БД. Добавлено: {res.get('added', 0)}, обновлено: {res.get('updated', 0)}, постов: {res.get('posts_added', 0)}, локаций: {res.get('locations_fixed', 0)}")
+        
+    await callback.message.edit_text(text, reply_markup=main_menu_kb())
+
+# ── Обновить все посты вручную ────────────────────────────────
+
+@router.callback_query(F.data == "menu:refresh")
+async def refresh_all_posts(callback: CallbackQuery):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+
+    await callback.message.edit_text("🔄 Обновляю все посты...")
+    await callback.answer()
+
+    try:
+        packages = crud.get_all_packages_with_posts(db)
+        total_ok, total_fail = 0, 0
+        failures: list[tuple[str, str, str]] = []
+        total_posts = sum(len(crud.get_channel_posts(db, pkg.id)) for pkg in packages)
+        done_posts = 0
+        for idx, pkg in enumerate(packages, 1):
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            try:
+                await callback.message.edit_text(
+                    "🔄 Обновляю все посты...\n"
+                    f"Пакет {idx}/{len(packages)}: {format_package_ref(pkg)}\n"
+                    f"Постов: {done_posts}/{total_posts}"
+                )
+            except Exception:
+                pass
+            results = await update_package_posts_detailed(pkg, channel_posts)
+            ok = sum(1 for result in results if result.ok)
+            fail = len(results) - ok
+            total_ok += ok
+            total_fail += fail
+            package_ref = format_package_ref(pkg)
+            for result in results:
+                if not result.ok:
+                    failures.append((package_ref, format_post_ref(result.channel_id, result.message_id), result.reason))
+            done_posts += len(channel_posts)
+    finally:
+        db.close()
+
+    result_text = f"✅ Обновление завершено.\nУспешно: {total_ok} из {total_ok + total_fail} пост(ов)."
+    if failures:
+        lines = [result_text, f"\n⚠️ Ошибки ({len(failures)}):"]
+        shown = 0
+        for package_ref, post_ref, reason in failures:
+            line = f"• {post_ref} — {reason}\n  Пакет: {package_ref}"
+            if not _append_limited_report_line(lines, line):
+                break
+            shown += 1
+        if shown < len(failures):
+            lines.append(f"... ещё {len(failures) - shown} ошибок. Остальное смотри в логах сервера.")
+        result_text = "\n".join(lines)
+    await callback.message.edit_text(result_text, reply_markup=main_menu_kb())
+
+# ── Установка администратора для уведомлений (Пакет) ──────────
+
+@router.callback_query(F.data == "package:set_admin")
+async def package_set_admin_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        locations = crud.get_locations(db)
+        if not locations:
+            await callback.message.edit_text("Сначала добавьте локацию.", reply_markup=cancel_kb("menu:packages"))
+            return
+        await state.set_state(SetPackageAdmin.choose_location)
+        await callback.message.edit_text("Выберите локацию пакета:", reply_markup=locations_kb(locations, "set_adm_loc", back_cb="menu:packages", include_no_location=True))
+    finally:
+        db.close()
+    await callback.answer()
+
+@router.callback_query(SetPackageAdmin.choose_location, F.data.startswith("set_adm_loc:"))
+async def package_set_admin_location(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+        if not packages:
+            await callback.answer("В этой локации нет пакетов.", show_alert=True)
+            return
+        await state.update_data(location_id=loc_id)
+        await state.set_state(SetPackageAdmin.choose_package)
+        await callback.message.edit_text("Выберите пакет:", reply_markup=packages_kb(packages, "set_adm_pkg", back_cb="back:set_adm:location"))
+    finally:
+        db.close()
+    await callback.answer()
+
+@router.callback_query(SetPackageAdmin.choose_package, F.data.startswith("set_adm_pkg:"))
+async def package_set_admin_package(callback: CallbackQuery, state: FSMContext):
+    pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        await state.update_data(package_id=pkg_id)
+        await state.set_state(SetPackageAdmin.enter_admin_id)
+        
+        current = f"<b>{pkg.notification_admin_id}</b>" if pkg.notification_admin_id else "не назначен"
+        
+        await callback.message.edit_text(
+            f"Текущий ответственный админ для '{pkg.name}': {current}\n\n"
+            f"Введите Telegram ID (число) нового администратора, или напишите 0, чтобы удалить его:",
+            reply_markup=cancel_kb("back:set_adm:package")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+@router.message(SetPackageAdmin.enter_admin_id)
+async def package_set_admin_enter(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    
+    text = message.text.strip()
+    if not text.isdigit() and text != "0":
+        await message.answer("Пожалуйста, введите корректный Telegram ID (число).", reply_markup=cancel_kb("back:set_adm:package"))
+        db.close()
+        return
+        
+    admin_id_to_set = int(text)
+    if admin_id_to_set == 0:
+        admin_id_to_set = None
+
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(message.from_user)
+    try:
+        pkg = crud.get_package(db, data["package_id"])
+        pkg.notification_admin_id = admin_id_to_set
+        db.commit()
+        db.refresh(pkg)
+
+        reply_markup = (
+            _package_panel_kb(pkg.id, pkg.location_id)
+            if data.get("admin_back_package_id") == pkg.id
+            else packages_menu_kb()
+        )
+
+        await state.clear()
+
+        if admin_id_to_set:
+            await notify_log_chat(
+                message.bot,
+                f"🔔 [{admin_username or admin_id}] назначил администратора {admin_id_to_set}\n"
+                f"Пакет: {format_package_ref(pkg)}"
+            )
+            await message.answer(f"✅ Для пакета '{pkg.name}' установлен администратор с ID {admin_id_to_set}.", reply_markup=reply_markup)
+        else:
+            await notify_log_chat(
+                message.bot,
+                f"🔔 [{admin_username or admin_id}] убрал администратора\n"
+                f"Пакет: {format_package_ref(pkg)}"
+            )
+            await message.answer(f"✅ Для пакета '{pkg.name}' удален ответственный администратор.", reply_markup=reply_markup)
+    finally:
+        db.close()

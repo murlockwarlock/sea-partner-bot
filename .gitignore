@@ -1,0 +1,40 @@
+.DS_Store
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Runtime data
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.log
+logs/
+*.session
+*.session-journal
+
+# Database dumps and local backups
+*.backup
+*.bak
+*.dump
+
+# Local editor/project files
+.idea/
+.vscode/

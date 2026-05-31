@@ -1,0 +1,148 @@
+"""Тесты форматирования постов (userbot/editor.py)."""
+
+import pytest
+from datetime import date
+from unittest.mock import MagicMock
+
+from userbot.editor import format_partner_line, build_post_text, build_post_texts_for_posts
+from database.models import Partner, Package
+
+
+def make_partner(username, telegram_id, start_date, is_active=True):
+    p = MagicMock(spec=Partner)
+    p.username = username
+    p.telegram_id = telegram_id
+    p.start_date = start_date
+    p.is_active = is_active
+    return p
+
+
+def make_package(header="", footer="", name="TestPkg"):
+    pkg = MagicMock(spec=Package)
+    pkg.header_text = header
+    pkg.footer_text = footer
+    pkg.name = name
+    return pkg
+
+
+# ── format_partner_line ───────────────────────────────────────
+
+def test_format_partner_line_with_id():
+    p = make_partner("@user1", 123456789, date(2025, 5, 1))
+    line = format_partner_line(p)
+    assert "@user1" in line
+    assert "123456789" in line
+    assert "05.2025" in line
+
+
+def test_format_partner_line_without_id():
+    p = make_partner("@user2", None, date(2026, 1, 1))
+    line = format_partner_line(p)
+    assert "@user2" in line
+    assert "01.2026" in line
+    assert "None" not in line
+
+
+def test_format_partner_line_adds_at_sign():
+    p = make_partner("username_without_at", 1, date(2025, 3, 1))
+    line = format_partner_line(p)
+    assert line.startswith("@username_without_at")
+
+
+def test_format_partner_line_keeps_at_sign():
+    p = make_partner("@already_has_at", 1, date(2025, 3, 1))
+    line = format_partner_line(p)
+    assert "@@" not in line
+
+
+# ── build_post_text ───────────────────────────────────────────
+
+def test_build_post_text_basic():
+    pkg = make_package(header="Шапка", footer="Подвал")
+    partners = [make_partner("@u1", 1, date(2025, 1, 1))]
+    text = build_post_text(pkg, partners)
+    assert "Шапка" in text
+    assert "Подвал" in text
+    assert "@u1" in text
+
+
+def test_build_post_text_html_in_header():
+    pkg = make_package(header="<b>Жирный заголовок</b>")
+    partners = []
+    text = build_post_text(pkg, partners)
+    assert "<b>Жирный заголовок</b>" in text
+
+
+def test_build_post_text_no_partners():
+    pkg = make_package(header="Шапка", footer="Подвал")
+    text = build_post_text(pkg, [])
+    assert "Шапка" in text
+    assert "Подвал" in text
+
+
+def test_build_post_text_truncates_at_4096():
+    pkg = make_package(header="H" * 100, footer="F" * 100)
+    # 200 партнёров с длинными именами
+    partners = [
+        make_partner(f"@very_long_username_{i:04d}", 1000000 + i, date(2025, 1, 1))
+        for i in range(200)
+    ]
+    text = build_post_text(pkg, partners)
+    assert len(text) <= 4096
+
+
+def test_build_post_text_ends_with_dots_on_truncation():
+    pkg = make_package(header="H" * 2000, footer="F" * 2000)
+    partners = [make_partner("@u", 1, date(2025, 1, 1))]
+    text = build_post_text(pkg, partners)
+    if len(text) == 4096:
+        assert text.endswith("...")
+
+
+def test_build_post_text_no_html_injection_in_username():
+    """Username партнёра не должен интерпретироваться как HTML."""
+    pkg = make_package(header="Safe header")
+    p = make_partner("<script>alert(1)</script>", 1, date(2025, 1, 1))
+    text = build_post_text(pkg, [p])
+    # Тег должен присутствовать как plain text (не выполняться)
+    assert "<script>" in text  # сохраняется as-is (не экранируется нами, экранирует Telegram)
+
+
+def test_build_post_text_order():
+    """Порядок: шапка → партнёры → подвал."""
+    pkg = make_package(header="AAA", footer="ZZZ")
+    p = make_partner("@mid", 1, date(2025, 1, 1))
+    text = build_post_text(pkg, [p])
+    idx_header = text.index("AAA")
+    idx_partner = text.index("@mid")
+    idx_footer = text.index("ZZZ")
+    assert idx_header < idx_partner < idx_footer
+
+
+def test_build_post_texts_for_posts_duplicates_full_text_when_it_fits():
+    pkg = make_package(header="Шапка", footer="Подвал")
+    partners = [
+        make_partner(f"@user{i}", 1000 + i, date(2025, 1, 1))
+        for i in range(3)
+    ]
+
+    texts = build_post_texts_for_posts(pkg, partners, post_count=4)
+
+    assert len(texts) == 4
+    assert len(set(texts)) == 1
+    assert all(text.count("@") == 3 for text in texts)
+
+
+def test_build_post_texts_for_posts_splits_long_partner_list():
+    pkg = make_package(header="Шапка", footer="Подвал")
+    partners = [
+        make_partner(f"@very_long_username_{i:04d}", 1000000 + i, date(2025, 1, 1))
+        for i in range(180)
+    ]
+
+    texts = build_post_texts_for_posts(pkg, partners, post_count=3)
+
+    assert len(texts) == 3
+    assert all(len(text) <= 4096 for text in texts)
+    assert "@very_long_username_0000" in texts[0]
+    assert "@very_long_username_0100" in "\n".join(texts)

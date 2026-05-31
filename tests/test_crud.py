@@ -1,0 +1,272 @@
+"""Тесты CRUD операций."""
+
+import pytest
+from datetime import date, timedelta
+from database import crud
+from database.models import Location, Package, Partner, ChannelPost
+
+
+# ── Locations ─────────────────────────────────────────────────
+
+def test_create_location(db):
+    loc = crud.create_location(db, "Дананг", "🏖")
+    db.commit()
+    assert loc.id is not None
+    assert loc.name == "Дананг"
+    assert loc.emoji == "🏖"
+
+
+def test_get_locations(db):
+    crud.create_location(db, "Нячанг", "🌊")
+    crud.create_location(db, "Хошимин", "🏙")
+    db.commit()
+    locs = crud.get_locations(db)
+    assert len(locs) == 2
+
+
+def test_delete_location_cascades(db, location, package, active_partner):
+    db.commit()
+    crud.delete_location(db, location.id)
+    db.commit()
+    assert crud.get_locations(db) == []
+    assert crud.get_partners(db, package.id) == []
+
+
+# ── Packages ──────────────────────────────────────────────────
+
+def test_create_package(db, location):
+    pkg = crud.create_package(db, location.id, "Недвижимость", "🏠",
+                               header="Шапка", footer="Подвал")
+    db.commit()
+    assert pkg.id is not None
+    assert pkg.header_text == "Шапка"
+    assert pkg.footer_text == "Подвал"
+
+
+def test_package_position_auto_increment(db, location):
+    p1 = crud.create_package(db, location.id, "Пакет1")
+    p2 = crud.create_package(db, location.id, "Пакет2")
+    p3 = crud.create_package(db, location.id, "Пакет3")
+    db.commit()
+    assert p1.position == 0
+    assert p2.position == 1
+    assert p3.position == 2
+
+
+def test_update_package_template(db, package):
+    crud.update_package_template(db, package.id, header="Новая шапка", footer="Новый подвал")
+    db.commit()
+    pkg = crud.get_package(db, package.id)
+    assert pkg.header_text == "Новая шапка"
+    assert pkg.footer_text == "Новый подвал"
+
+
+def test_get_package_by_source_pg_id_does_not_match_local_id(db, location):
+    local_pkg = crud.create_package(db, location.id, "Локальный")
+    pg_pkg = crud.create_package(db, location.id, "Из PG", source_pg_id=51)
+    db.commit()
+
+    assert crud.get_package_by_source_pg_id(db, local_pkg.id) is None
+    assert crud.get_package_by_source_pg_id(db, 51).id == pg_pkg.id
+
+
+# ── Partners ──────────────────────────────────────────────────
+
+def test_create_partner(db, package):
+    p = crud.create_partner(
+        db, package.id, "@user1", 111,
+        date(2025, 1, 1), date(2026, 12, 31)
+    )
+    db.commit()
+    assert p.id is not None
+    assert p.username == "@user1"
+    assert p.is_active is True
+    assert p.position == 0
+
+
+def test_partner_position_auto(db, package):
+    p1 = crud.create_partner(db, package.id, "@u1", None, date(2025, 1, 1), date(2026, 1, 1))
+    p2 = crud.create_partner(db, package.id, "@u2", None, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p1.position == 0
+    assert p2.position == 1
+
+
+def test_get_expired_partners(db, package, expired_partner, active_partner):
+    db.commit()
+    expired = crud.get_expired_partners(db)
+    ids = [p.id for p in expired]
+    assert expired_partner.id in ids
+    assert active_partner.id not in ids
+
+
+def test_get_reactivatable_partners(db, package):
+    # Неактивный, но дата в будущем
+    p = Partner(
+        package_id=package.id, username="@reactivate",
+        start_date=date(2024, 1, 1),
+        end_date=date.today() + timedelta(days=10),
+        is_active=False, position=0,
+    )
+    db.add(p)
+    db.commit()
+    result = crud.get_reactivatable_partners(db)
+    assert any(r.id == p.id for r in result)
+
+
+def test_update_end_date_reactivates(db, package):
+    p = crud.create_partner(
+        db, package.id, "@expired", None,
+        date(2024, 1, 1), date.today() - timedelta(days=5)
+    )
+    p.is_active = False
+    db.commit()
+
+    crud.update_partner_end_date(db, p.id, date.today() + timedelta(days=30))
+    db.commit()
+
+    updated = crud.get_partner(db, p.id)
+    assert updated.is_active is True
+
+
+def test_deactivate_partner(db, active_partner):
+    crud.deactivate_partner(db, active_partner.id)
+    db.commit()
+    p = crud.get_partner(db, active_partner.id)
+    assert p.is_active is False
+
+
+def test_delete_partner(db, active_partner):
+    partner_id = active_partner.id
+    crud.delete_partner(db, partner_id)
+    db.commit()
+    assert crud.get_partner(db, partner_id) is None
+
+
+def test_move_partner_reorders(db, package):
+    p1 = crud.create_partner(db, package.id, "@u1", None, date(2025,1,1), date(2026,1,1))
+    p2 = crud.create_partner(db, package.id, "@u2", None, date(2025,1,1), date(2026,1,1))
+    p3 = crud.create_partner(db, package.id, "@u3", None, date(2025,1,1), date(2026,1,1))
+    db.commit()
+
+    # Перемещаем p3 на позицию 0
+    crud.move_partner(db, p3.id, 0)
+    db.commit()
+
+    partners = crud.get_partners(db, package.id)
+    assert partners[0].username == "@u3"
+    assert partners[1].username == "@u1"
+    assert partners[2].username == "@u2"
+
+
+def test_move_partner_to_end(db, package):
+    p1 = crud.create_partner(db, package.id, "@u1", None, date(2025,1,1), date(2026,1,1))
+    p2 = crud.create_partner(db, package.id, "@u2", None, date(2025,1,1), date(2026,1,1))
+    p3 = crud.create_partner(db, package.id, "@u3", None, date(2025,1,1), date(2026,1,1))
+    db.commit()
+
+    crud.move_partner(db, p1.id, 100)  # За пределами — в конец
+    db.commit()
+
+    partners = crud.get_partners(db, package.id)
+    assert partners[-1].username == "@u1"
+
+
+# ── ChannelPost ───────────────────────────────────────────────
+
+def test_add_channel_post(db, package):
+    cp = crud.add_channel_post(db, package.id, "@test_channel", 12345, has_media=False)
+    db.commit()
+    assert cp.id is not None
+    assert cp.channel_id == "@test_channel"
+    assert cp.has_media is False
+
+
+def test_get_channel_post_by_msg(db, package):
+    crud.add_channel_post(db, package.id, "@chan", 999)
+    db.commit()
+    found = crud.get_channel_post_by_msg(db, "@chan", 999)
+    assert found is not None
+    assert found.message_id == 999
+
+
+def test_remove_channel_post(db, package):
+    cp = crud.add_channel_post(db, package.id, "@chan", 1)
+    db.commit()
+    crud.remove_channel_post(db, cp.id)
+    db.commit()
+    posts = crud.get_channel_posts(db, package.id)
+    assert len(posts) == 0
+
+
+# ── Admin ─────────────────────────────────────────────────────
+
+def test_add_admin(db):
+    a = crud.add_admin(db, 123456, "admin_user", "Test Admin", added_by_id=1)
+    db.commit()
+    assert a.telegram_id == 123456
+    assert a.username == "admin_user"
+
+
+def test_add_admin_idempotent(db):
+    crud.add_admin(db, 123456, "admin_user")
+    db.commit()
+    crud.add_admin(db, 123456, "admin_user_updated")
+    db.commit()
+    admins = crud.get_admins(db)
+    assert len(admins) == 1
+
+
+def test_remove_admin(db, admin_user):
+    db.commit()
+    crud.remove_admin(db, admin_user.telegram_id)
+    db.commit()
+    assert not crud.is_admin_in_db(db, admin_user.telegram_id)
+
+
+def test_is_admin_in_db(db, admin_user):
+    db.commit()
+    assert crud.is_admin_in_db(db, admin_user.telegram_id)
+    assert not crud.is_admin_in_db(db, 999999999)
+
+
+# ── EditHistory ───────────────────────────────────────────────
+
+def test_history_logged_on_create_partner(db, package):
+    crud.create_partner(db, package.id, "@logged", 1,
+                        date(2025,1,1), date(2026,1,1),
+                        admin_id=42, admin_username="@boss")
+    db.commit()
+    history = crud.get_history(db, package_id=package.id)
+    assert len(history) >= 1
+    entry = history[0]
+    assert entry.entity_type == "partner"
+    assert entry.action == "create"
+    assert entry.admin_id == 42
+
+
+def test_history_logged_on_deactivate(db, active_partner):
+    db.commit()
+    crud.deactivate_partner(db, active_partner.id, admin_id=99)
+    db.commit()
+    history = crud.get_history(db, package_id=active_partner.package_id)
+    actions = [h.action for h in history]
+    assert "deactivate" in actions
+
+
+def test_history_logged_on_delete_partner(db, active_partner):
+    pkg_id = active_partner.package_id
+    db.commit()
+    crud.delete_partner(db, active_partner.id, admin_id=7)
+    db.commit()
+    history = crud.get_history(db, package_id=pkg_id)
+    actions = [h.action for h in history]
+    assert "delete" in actions
+
+
+def test_history_count(db, package):
+    crud.create_partner(db, package.id, "@a", None, date(2025,1,1), date(2026,1,1))
+    crud.create_partner(db, package.id, "@b", None, date(2025,1,1), date(2026,1,1))
+    db.commit()
+    count = crud.get_history_count(db, package_id=package.id)
+    assert count >= 2

@@ -1,0 +1,255 @@
+"""
+База данных: модели SQLAlchemy
+
+Структура:
+  Admin          — администраторы бота (из БД, в дополнение к .env)
+  Location       — локация (город): Нячанг, Дананг, Хошимин и т.д.
+  Package        — пакет/подгруппа внутри локации
+  Partner        — партнёр с датами начала/окончания рекламы
+  ChannelPost    — ID поста в канале для каждого пакета
+  MediaAttachment— медиа-файлы (фото/видео) привязанные к пакету
+  EditHistory    — история всех изменений (кто, когда, что)
+"""
+
+from datetime import datetime
+from sqlalchemy import (
+    Column, Integer, String, BigInteger, Date, DateTime,
+    Boolean, ForeignKey, Text, create_engine, JSON, event
+)
+from sqlalchemy.orm import DeclarativeBase, relationship, sessionmaker
+from config import DATABASE_URL
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ── Admin ─────────────────────────────────────────────────────
+
+class Admin(Base):
+    """Администраторы бота (управляются через бот, хранятся в БД)."""
+    __tablename__ = "admins"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    telegram_id = Column(BigInteger, nullable=False, unique=True)
+    username = Column(String(100), nullable=True)
+    full_name = Column(String(200), nullable=True)
+    added_by_id = Column(BigInteger, nullable=True)   # telegram_id того кто добавил
+    added_at = Column(DateTime, default=datetime.utcnow)
+    is_active = Column(Boolean, default=True)
+
+    def __repr__(self):
+        return f"<Admin {self.username or self.telegram_id}>"
+
+
+# ── Location ──────────────────────────────────────────────────
+
+class Location(Base):
+    """Город / локация (Нячанг, Дананг, Хошимин...)"""
+    __tablename__ = "locations"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(100), nullable=False, unique=True)
+    emoji = Column(String(20), default="📍")
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    packages = relationship("Package", back_populates="location",
+                            cascade="all, delete-orphan", order_by="Package.position")
+
+    def __repr__(self):
+        return f"<Location {self.name}>"
+
+
+# ── Package ───────────────────────────────────────────────────
+
+class Package(Base):
+    """
+    Подгруппа/пакет внутри локации.
+    Один пакет = один пост в канале.
+    """
+    __tablename__ = "packages"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    source_pg_id = Column(BigInteger, nullable=True, unique=True)
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
+    name = Column(String(100), nullable=False)
+    emoji = Column(String(20), default="🏠")
+    position = Column(Integer, default=0)
+    # Шаблон: поддерживает HTML (b, i, a, code, emoji entities)
+    header_text = Column(Text, default="")
+    footer_text = Column(Text, default="")
+    notification_admin_id = Column(BigInteger, nullable=True)
+    # Шаблон строки партнёра. Переменные: {username}, {id}, {date}
+    # Если NULL — используется шаблон по умолчанию: "{username}\nID {id} с {date}"
+    partner_line_template = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    location = relationship("Location", back_populates="packages")
+    partners = relationship("Partner", back_populates="package",
+                            cascade="all, delete-orphan", order_by="Partner.position")
+    channel_posts = relationship("ChannelPost", back_populates="package",
+                                 cascade="all, delete-orphan")
+    media = relationship("MediaAttachment", back_populates="package",
+                         cascade="all, delete-orphan", order_by="MediaAttachment.position")
+
+    def __repr__(self):
+        return f"<Package {self.name}>"
+
+
+# ── Partner ───────────────────────────────────────────────────
+
+class Partner(Base):
+    """
+    Партнёр — запись в списке одного пакета.
+    start_date  — дата начала рекламы (показывается в посте: 'с MM.YYYY')
+    end_date    — дата окончания рекламы (НЕ показывается в посте)
+    is_active   — False когда end_date < today → скрывается из поста
+    """
+    __tablename__ = "partners"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
+
+    username = Column(String(100), nullable=False)
+    telegram_id = Column(BigInteger, nullable=True)
+    start_date = Column(Date, nullable=False)
+    end_date = Column(Date, nullable=False)
+    is_active = Column(Boolean, default=True)
+    position = Column(Integer, default=0)
+    notes = Column(Text, default="")
+
+    added_by_admin_id = Column(BigInteger, nullable=True)   # кто добавил
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    package = relationship("Package", back_populates="partners")
+
+    def __repr__(self):
+        return f"<Partner {self.username}>"
+
+
+# ── ChannelPost ───────────────────────────────────────────────
+
+class ChannelPost(Base):
+    """Привязка пакета к посту в канале."""
+    __tablename__ = "channel_posts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
+    channel_id = Column(String(100), nullable=False)
+    message_id = Column(BigInteger, nullable=False)
+    # Если True — пост содержит медиа, редактируем caption; иначе text
+    has_media = Column(Boolean, default=False)
+    # JSON-список message_id для альбома (если медиа-группа)
+    album_message_ids = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    package = relationship("Package", back_populates="channel_posts")
+
+    def __repr__(self):
+        return f"<ChannelPost {self.channel_id}/{self.message_id}>"
+
+
+# ── MediaAttachment ───────────────────────────────────────────
+
+class MediaAttachment(Base):
+    """
+    Медиа-файл прикреплённый к пакету.
+    При отправке поста userbot отправляет media_group из этих файлов,
+    текст поста идёт как caption первого файла.
+    """
+    __tablename__ = "media_attachments"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
+    file_id = Column(String(200), nullable=False)       # Telegram file_id
+    file_type = Column(String(20), nullable=False)      # "photo" | "video" | "document"
+    position = Column(Integer, default=0)
+    added_by_admin_id = Column(BigInteger, nullable=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    package = relationship("Package", back_populates="media")
+
+    def __repr__(self):
+        return f"<Media {self.file_type} pkg={self.package_id}>"
+
+
+# ── EditHistory ───────────────────────────────────────────────
+
+class EditHistory(Base):
+    """
+    Лог всех изменений: кто, когда, что сделал.
+    entity_type: 'partner' | 'package' | 'location' | 'channel_post' | 'media' | 'admin'
+    action: 'create' | 'update' | 'delete' | 'activate' | 'deactivate' | 'move'
+    """
+    __tablename__ = "edit_history"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    admin_id = Column(BigInteger, nullable=True)         # кто сделал (NULL = планировщик)
+    admin_username = Column(String(100), nullable=True)
+    entity_type = Column(String(50), nullable=False)
+    entity_id = Column(Integer, nullable=True)
+    entity_name = Column(String(200), nullable=True)     # человекочитаемое имя
+    action = Column(String(50), nullable=False)
+    old_value = Column(Text, nullable=True)              # JSON или строка
+    new_value = Column(Text, nullable=True)
+    package_id = Column(Integer, nullable=True)          # для фильтрации по пакету
+    timestamp = Column(DateTime, default=datetime.utcnow)
+
+    def __repr__(self):
+        return f"<EditHistory {self.action} {self.entity_type}#{self.entity_id}>"
+
+
+# ── Engine & Session ──────────────────────────────────────────
+
+engine = create_engine(
+    DATABASE_URL, 
+    echo=False,
+    connect_args={"check_same_thread": False} if "sqlite" in DATABASE_URL else {}
+)
+
+if "sqlite" in DATABASE_URL:
+    @event.listens_for(engine, "connect")
+    def set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
+
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False)
+
+
+class Account(Base):
+    __tablename__ = "accounts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    session_name = Column(String, unique=True, nullable=False)
+    api_id = Column(Integer, nullable=False)
+    api_hash = Column(String, nullable=False)
+    phone = Column(String, nullable=False)
+    session_string = Column(String, nullable=False)
+    is_active = Column(Boolean, default=True)
+    added_at = Column(DateTime, default=datetime.utcnow)
+
+
+def init_db():
+    Base.metadata.create_all(engine)
+    if "sqlite" in DATABASE_URL:
+        with engine.begin() as conn:
+            package_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(packages)").fetchall()}
+            if "source_pg_id" not in package_columns:
+                conn.exec_driver_sql("ALTER TABLE packages ADD COLUMN source_pg_id BIGINT")
+                conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_packages_source_pg_id ON packages(source_pg_id)")
+
+
+def get_session():
+    session = SessionLocal()
+    try:
+        yield session
+        session.commit()
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        session.close()

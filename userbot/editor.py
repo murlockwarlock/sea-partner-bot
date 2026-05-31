@@ -1,0 +1,312 @@
+"""
+Userbot (Pyrogram) — редактирование постов в Telegram-канале.
+
+Поддерживает:
+- Текстовые посты (edit_message_text с parse_mode HTML)
+- Медиа-посты — редактирует caption первого сообщения (edit_message_caption)
+- HTML-форматирование в шапке/подвале (b, i, a, code, emoji)
+"""
+
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import date
+
+from pyrogram import Client
+from pyrogram.enums import ParseMode
+from pyrogram.errors import (
+    FloodWait, MessageNotModified, ChatWriteForbidden,
+    MessageIdInvalid, PeerIdInvalid, RPCError
+)
+import asyncio
+
+from database.models import Package, Partner, ChannelPost, SessionLocal
+from database import crud
+from bot.utils import get_pyrogram_proxy
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_PARTNER_TEMPLATE = "{username}\nID {id} с {date}"
+EDIT_POST_TIMEOUT = 25
+TELEGRAM_TEXT_LIMIT = 4096
+
+_client: Client | None = None
+
+
+@dataclass
+class PostUpdateResult:
+    channel_id: str
+    message_id: int
+    ok: bool
+    reason: str
+
+
+def get_client() -> Client:
+    global _client
+    db = SessionLocal()
+    try:
+        acc = crud.get_active_account(db)
+        if not acc:
+            raise RuntimeError("❌ Нет активного аккаунта (Userbot) в базе данных.")
+            
+        if _client is None or _client.name != acc.session_name:
+            _client = Client(
+                name=acc.session_name,
+                api_id=acc.api_id,
+                api_hash=acc.api_hash,
+                session_string=acc.session_string,
+                in_memory=True,
+                proxy=get_pyrogram_proxy()
+            )
+        return _client
+    finally:
+        db.close()
+
+
+def format_partner_line(partner: Partner, template: str | None = None) -> str:
+    """
+    Форматирует строку партнёра по шаблону.
+    Переменные: {username}, {id}, {date}
+    Если у партнёра нет telegram_id — строки с {id} удаляются из шаблона.
+    """
+    username = partner.username if partner.username.startswith("@") else f"@{partner.username}"
+    date_str = (partner.start_date.strftime("%d.%m.%Y")
+                if partner.start_date.day != 1
+                else partner.start_date.strftime("%m.%Y"))
+
+    if template is None:
+        template = DEFAULT_PARTNER_TEMPLATE
+
+    if partner.telegram_id:
+        return template.format(username=username, id=partner.telegram_id, date=date_str)
+
+    # Нет telegram_id — оставляем дату, но убираем сам маркер ID из строки.
+    filtered = template.replace("ID {id} с ", "с ").replace("{id}", "")
+    filtered = "\n".join(re.sub(r"\s+", " ", line).strip() for line in filtered.split("\n"))
+    return filtered.format(username=username, date=date_str)
+
+
+def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str]:
+    header = (package.header_text or "").strip()
+    footer = (package.footer_text or "").strip()
+
+    if not for_aiogram:
+        header = header.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
+        footer = footer.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
+    return header, footer
+
+
+def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> str:
+    parts = []
+    if header:
+        parts.append(header)
+    if partner_lines:
+        parts.append("\n".join(partner_lines))
+    if footer:
+        parts.append(footer)
+    return "\n\n".join(parts) or "Список пуст."
+
+
+def _truncate_post_text(package: Package, text: str) -> str:
+    if len(text) > TELEGRAM_TEXT_LIMIT:
+        logger.warning(
+            f"Пост пакета '{package.name}' превышает {TELEGRAM_TEXT_LIMIT} символов ({len(text)}). Обрезаем."
+        )
+        text = text[:TELEGRAM_TEXT_LIMIT - 3] + "..."
+    return text
+
+
+def build_post_text(package: Package, active_partners: list[Partner], for_aiogram: bool = False) -> str:
+    """
+    Собирает текст поста:
+      [header_text — HTML доверенный]
+      [список партнёров — plain text]
+      [footer_text — HTML доверенный]
+
+    Итоговый текст передаётся Telegram с parse_mode=HTML.
+    """
+    header, footer = _prepare_template_text(package, for_aiogram)
+
+    partner_template = getattr(package, "partner_line_template", None)
+    if not isinstance(partner_template, str) or not partner_template:
+        partner_template = DEFAULT_PARTNER_TEMPLATE
+    partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
+    return _truncate_post_text(package, _compose_post_text(header, partner_lines, footer))
+
+
+def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
+                               post_count: int, for_aiogram: bool = False) -> list[str]:
+    """Возвращает текст для каждого привязанного поста, разбивая партнёров по лимиту Telegram."""
+    post_count = max(1, post_count)
+    header, footer = _prepare_template_text(package, for_aiogram)
+    partner_template = getattr(package, "partner_line_template", None)
+    if not isinstance(partner_template, str) or not partner_template:
+        partner_template = DEFAULT_PARTNER_TEMPLATE
+    partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
+    full_text = _compose_post_text(header, partner_lines, footer)
+    if post_count == 1 or len(full_text) <= TELEGRAM_TEXT_LIMIT:
+        return [_truncate_post_text(package, full_text)] * post_count
+
+    chunks: list[list[str]] = [[]]
+    for line in partner_lines:
+        candidate = chunks[-1] + [line]
+        if (len(_compose_post_text(header, candidate, footer)) <= TELEGRAM_TEXT_LIMIT
+                or not chunks[-1]):
+            chunks[-1].append(line)
+            continue
+        if len(chunks) < post_count:
+            chunks.append([line])
+        else:
+            chunks[-1].append(line)
+
+    texts = [_truncate_post_text(package, _compose_post_text(header, chunk, footer)) for chunk in chunks]
+    while len(texts) < post_count:
+        texts.append(_compose_post_text(header, [], footer))
+    if len(chunks) > post_count:
+        logger.warning(f"Для пакета '{package.name}' не хватило привязанных постов для полного списка.")
+    return texts[:post_count]
+
+
+async def _edit_post_with_client(client: Client, channel_id: str, message_id: int,
+                                 text: str, has_media: bool = False) -> PostUpdateResult:
+    """Редактирует пост открытым Pyrogram client. parse_mode=HTML."""
+    try:
+        async def do_edit():
+            if has_media:
+                await client.edit_message_caption(
+                    chat_id=channel_id,
+                    message_id=message_id,
+                    caption=text,
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                await client.edit_message_text(
+                    chat_id=channel_id,
+                    message_id=message_id,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                )
+
+        await asyncio.wait_for(do_edit(), timeout=EDIT_POST_TIMEOUT)
+        logger.info(f"✅ Пост обновлён: {channel_id}/{message_id}")
+        return PostUpdateResult(channel_id, message_id, True, "обновлён")
+
+    except MessageNotModified:
+        logger.info(f"Пост не изменился: {channel_id}/{message_id}")
+        return PostUpdateResult(channel_id, message_id, True, "без изменений")
+    except FloodWait as e:
+        logger.warning(f"FloodWait {e.value}s")
+        await asyncio.sleep(e.value)
+        return await _edit_post_with_client(client, channel_id, message_id, text, has_media)
+    except asyncio.TimeoutError:
+        logger.warning(f"⚠️ Таймаут обновления поста: {channel_id}/{message_id}")
+        return PostUpdateResult(channel_id, message_id, False, "таймаут обновления")
+    except ChatWriteForbidden:
+        logger.warning(f"⚠️ Нет прав на запись: {channel_id}")
+        return PostUpdateResult(channel_id, message_id, False, "нет прав на запись")
+    except MessageIdInvalid:
+        logger.warning(f"⚠️ Неверный message_id={message_id} канал={channel_id}")
+        return PostUpdateResult(channel_id, message_id, False, "неверный message_id")
+    except PeerIdInvalid:
+        logger.warning(f"⚠️ Канал недоступен (не добавлен userbot): {channel_id}")
+        return PostUpdateResult(channel_id, message_id, False, "канал недоступен для userbot")
+    except RPCError as e:
+        logger.error(f"❌ RPC: {e}")
+        return PostUpdateResult(channel_id, message_id, False, f"RPC: {e}")
+
+
+async def edit_post(channel_id: str, message_id: int, text: str,
+                    has_media: bool = False) -> bool:
+    """Редактирует один пост в отдельной Pyrogram-сессии."""
+    client = get_client()
+    try:
+        async with client:
+            result = await _edit_post_with_client(client, channel_id, message_id, text, has_media)
+            return result.ok
+    except asyncio.TimeoutError:
+        logger.warning(f"⚠️ Таймаут подключения userbot: {channel_id}/{message_id}")
+        return False
+
+
+async def get_post_info(channel_id: str, message_id: int) -> dict | None:
+    """
+    Получает информацию о посте через userbot.
+    Возвращает словарь с данными или None при ошибке.
+    """
+    client = get_client()
+    try:
+        async with client:
+            msg = await client.get_messages(chat_id=channel_id, message_ids=message_id)
+            if not msg:
+                return None
+            return {
+                "id": msg.id,
+                "date": msg.date,
+                "text": msg.text or msg.caption or "",
+                "has_media": msg.media is not None,
+                "media_type": str(msg.media) if msg.media else None,
+                "views": getattr(msg, "views", None),
+                "forwards": getattr(msg, "forwards", None),
+                "reactions": getattr(msg, "reactions", None),
+                "edit_date": msg.edit_date,
+            }
+    except RPCError as e:
+        logger.error(f"❌ get_post_info: {e}")
+        return None
+
+
+async def update_package_posts(package: Package, channel_posts: list[ChannelPost]) -> tuple[int, int]:
+    """Обновляет все посты привязанные к пакету. Возвращает (успешно, ошибок)."""
+    if not channel_posts:
+        return 0, 0
+
+    active_partners = [p for p in package.partners if p.is_active]
+    texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
+
+    ok, fail = 0, 0
+    client = get_client()
+    try:
+        async with client:
+            for cp, text in zip(channel_posts, texts):
+                result = await _edit_post_with_client(
+                    client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
+                )
+                if result.ok:
+                    ok += 1
+                else:
+                    fail += 1
+                await asyncio.sleep(0.2)
+    except asyncio.TimeoutError:
+        logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
+        fail += len(channel_posts) - ok
+    return ok, fail
+
+
+async def update_package_posts_detailed(package: Package, channel_posts: list[ChannelPost]) -> list[PostUpdateResult]:
+    """Обновляет посты пакета и возвращает результат по каждому посту."""
+    if not channel_posts:
+        return []
+
+    active_partners = [p for p in package.partners if p.is_active]
+    texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
+
+    results: list[PostUpdateResult] = []
+    client = get_client()
+    try:
+        async with client:
+            for cp, text in zip(channel_posts, texts):
+                result = await _edit_post_with_client(
+                    client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
+                )
+                results.append(result)
+                await asyncio.sleep(0.2)
+    except asyncio.TimeoutError:
+        logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
+        processed = {(r.channel_id, r.message_id) for r in results}
+        for cp in channel_posts:
+            if (cp.channel_id, cp.message_id) not in processed:
+                results.append(PostUpdateResult(
+                    cp.channel_id, cp.message_id, False, "таймаут подключения userbot"
+                ))
+    return results

@@ -1,0 +1,279 @@
+import logging
+from sqlalchemy import create_engine, Column, BigInteger, String, Integer, Boolean, DateTime, text
+from sqlalchemy.orm import declarative_base, sessionmaker
+from config import PG_DATABASE_URL
+
+logger = logging.getLogger(__name__)
+
+# Mapping: keyword (lowercase) → location display name
+LOCATION_KEYWORDS = {
+    "нячанг": "Нячанг",
+    "дананг": "Дананг",
+    "фукуок": "Фукуок",
+}
+
+try:
+    if not PG_DATABASE_URL:
+        raise RuntimeError("PG_DATABASE_URL is not configured")
+    pg_engine = create_engine(PG_DATABASE_URL, pool_pre_ping=True)
+    SessionLocal_PG = sessionmaker(autocommit=False, autoflush=False, bind=pg_engine)
+except Exception as e:
+    logger.error(f"Failed to create PG engine: {e}")
+    SessionLocal_PG = None
+
+BasePG = declarative_base()
+
+class OldPackage(BasePG):
+    __tablename__ = "packages"
+    id = Column(BigInteger, primary_key=True)
+    name = Column(String)
+
+class OldPartner(BasePG):
+    __tablename__ = "partners"
+    user_id = Column(BigInteger, primary_key=True)
+    chat_id = Column(BigInteger, primary_key=True)
+    package_id = Column(BigInteger, primary_key=True)
+    username = Column(String)
+    full_name = Column(String)
+    activated_at = Column(DateTime(timezone=True))
+    expires_at = Column(DateTime(timezone=True))
+
+def _detect_city(pkg_name: str) -> str | None:
+    """Detect city/location name from package name by keywords."""
+    if not pkg_name:
+        return None
+    name_lower = pkg_name.lower()
+    for keyword, city in LOCATION_KEYWORDS.items():
+        if keyword in name_lower:
+            return city
+    return None
+
+
+def _get_or_create_location(city_name: str, db_sqlite, loc_cache: dict) -> int:
+    """Get or create a Location by name. Uses cache to avoid redundant DB queries."""
+    if city_name in loc_cache:
+        return loc_cache[city_name]
+    from database.models import Location
+    loc = db_sqlite.query(Location).filter_by(name=city_name).first()
+    if not loc:
+        loc = Location(name=city_name)
+        db_sqlite.add(loc)
+        db_sqlite.commit()
+        db_sqlite.refresh(loc)
+        logger.info(f"Created new location: {city_name}")
+    loc_cache[city_name] = loc.id
+    return loc.id
+
+
+def fix_package_locations(db_sqlite) -> dict:
+    """
+    Assign location_id to packages that have None but contain a city keyword in their name.
+    Safe to run multiple times.
+    """
+    from database.models import Package, Location
+    loc_cache = {l.name: l.id for l in db_sqlite.query(Location).all()}
+    updated = 0
+    for pkg in db_sqlite.query(Package).filter(Package.location_id.is_(None)).all():
+        city = _detect_city(pkg.name)
+        if city:
+            pkg.location_id = _get_or_create_location(city, db_sqlite, loc_cache)
+            updated += 1
+            logger.info(f"Assigned location '{city}' to package '{pkg.name}' (id={pkg.id})")
+    db_sqlite.commit()
+    return {"updated": updated}
+
+
+def sync_partners_from_pg(db_sqlite) -> dict:
+    if not SessionLocal_PG:
+        return {"error": "Нет подключения к PostgreSQL"}
+        
+    db_pg = SessionLocal_PG()
+
+    from database.models import Package, Partner, Location
+    from database.crud import create_partner
+
+    try:
+        old_packages = db_pg.query(OldPackage).all()
+        old_partners = db_pg.query(OldPartner).all()
+
+        # Location cache (name → id) for get_or_create
+        loc_cache = {l.name: l.id for l in db_sqlite.query(Location).all()}
+
+        # Получаем текущие пакеты и партнеров из SQLite
+        sqlite_packages = db_sqlite.query(Package).all()
+        sqlite_partners = db_sqlite.query(Partner).all()
+
+        # Создаем словарь существующих пакетов по имени
+        existing_pkgs = {p.name: p.id for p in sqlite_packages}
+        existing_pkgs_by_source_id = {
+            p.source_pg_id: p.id for p in sqlite_packages if getattr(p, "source_pg_id", None)
+        }
+
+        # Дедупликация по паре (package_id, ключ партнёра) — один человек может быть в нескольких пакетах
+        existing_pair_keys = set()
+        for p in sqlite_partners:
+            if p.telegram_id:
+                existing_pair_keys.add((p.package_id, f"id_{p.telegram_id}"))
+            if p.username:
+                existing_pair_keys.add((p.package_id, f"un_{p.username.lower()}"))
+
+        added_count = 0
+        pkgs_map = {}  # old_id -> new_id
+
+        # Создаем пакеты, если их нет
+        for opkg in old_packages:
+            if opkg.id in existing_pkgs_by_source_id:
+                pkgs_map[opkg.id] = existing_pkgs_by_source_id[opkg.id]
+            elif opkg.name in existing_pkgs:
+                pkgs_map[opkg.id] = existing_pkgs[opkg.name]
+                pkg = db_sqlite.query(Package).filter(Package.id == existing_pkgs[opkg.name]).first()
+                if pkg and not pkg.source_pg_id:
+                    pkg.source_pg_id = opkg.id
+            else:
+                # Auto-detect location from package name
+                city = _detect_city(opkg.name)
+                location_id = _get_or_create_location(city, db_sqlite, loc_cache) if city else None
+
+                new_pkg = Package(name=opkg.name, location_id=location_id, source_pg_id=opkg.id)
+                db_sqlite.add(new_pkg)
+                db_sqlite.commit()
+                db_sqlite.refresh(new_pkg)
+                pkgs_map[opkg.id] = new_pkg.id
+                existing_pkgs[opkg.name] = new_pkg.id
+                
+        # Дедупликация дублей в PG:
+        # - start_date = самое раннее activated_at (начало партнёрства)
+        # - end_date = самое позднее expires_at (актуальное продление)
+        best_pg: dict = {}  # (user_id, pg_package_id) -> агрегированная запись OldPartner
+        for op in old_partners:
+            if op.package_id not in pkgs_map:
+                continue
+            key = (op.user_id, op.package_id)
+            if key not in best_pg:
+                best_pg[key] = op
+            else:
+                prev = best_pg[key]
+                if op.activated_at and (not prev.activated_at or op.activated_at < prev.activated_at):
+                    prev.activated_at = op.activated_at
+                if op.expires_at and (not prev.expires_at or op.expires_at > prev.expires_at):
+                    prev.expires_at = op.expires_at
+                if op.username:
+                    prev.username = op.username
+
+        # Индекс существующих партнёров SQLite для быстрого поиска при обновлении
+        # key: (package_id, telegram_id) -> Partner
+        existing_by_tid: dict = {}
+        existing_by_un: dict = {}
+        for p in sqlite_partners:
+            if p.telegram_id:
+                existing_by_tid[(p.package_id, p.telegram_id)] = p
+            if p.username:
+                existing_by_un[(p.package_id, p.username.lower())] = p
+
+        added_count = 0
+        updated_count = 0
+        affected_package_ids: set[int] = set()
+
+        # Импортируем / обновляем партнеров
+        for (pg_uid, pg_pkg_id), op in best_pg.items():
+            new_pkg_id = pkgs_map[pg_pkg_id]
+
+            start = op.activated_at.date() if op.activated_at else None
+            end = op.expires_at.date() if op.expires_at else None
+            if not start or not end:
+                continue
+
+            uname = op.username or str(op.user_id)
+            if not uname.startswith("@") and not uname.isdigit():
+                uname = f"@{uname}"
+
+            # Ищем уже существующего партнёра в SQLite (по telegram_id или username)
+            existing = None
+            if op.user_id:
+                existing = existing_by_tid.get((new_pkg_id, op.user_id))
+            if not existing and op.username:
+                existing = existing_by_un.get((new_pkg_id, op.username.lower()))
+
+            if existing:
+                changed = False
+                # Обновляем даты из PG, если они изменились.
+                if existing.start_date != start:
+                    existing.start_date = start
+                    changed = True
+                if existing.end_date != end:
+                    existing.end_date = end
+                    changed = True
+                if changed:
+                    updated_count += 1
+                    affected_package_ids.add(new_pkg_id)
+            else:
+                # Новый партнёр — добавляем
+                if (new_pkg_id, f"id_{op.user_id}") in existing_pair_keys:
+                    continue
+                if op.username and (new_pkg_id, f"un_{op.username.lower()}") in existing_pair_keys:
+                    continue
+
+                create_partner(
+                    db=db_sqlite,
+                    package_id=new_pkg_id,
+                    username=uname,
+                    start_date=start,
+                    end_date=end,
+                    telegram_id=op.user_id,
+                    admin_id=1,
+                    admin_username="SystemSync"
+                )
+                affected_package_ids.add(new_pkg_id)
+
+                if op.user_id:
+                    existing_pair_keys.add((new_pkg_id, f"id_{op.user_id}"))
+                if op.username:
+                    existing_pair_keys.add((new_pkg_id, f"un_{uname.lower()}"))
+
+                added_count += 1
+
+        db_sqlite.commit()
+            
+        # Синхронизация постов
+        from database.models import ChannelPost
+        posts_added = 0
+        
+        for op_id, new_id in pkgs_map.items():
+            sql = text("SELECT chat_id, MAX(message_id) FROM partner_posts WHERE package_id = :pkg_id GROUP BY chat_id")
+            res = db_pg.execute(sql, {"pkg_id": op_id}).fetchall()
+            
+            for row in res:
+                chat_id = str(row[0])
+                msg_id = row[1]
+                
+                exists = db_sqlite.query(ChannelPost).filter_by(
+                    package_id=new_id, channel_id=chat_id
+                ).first()
+                
+                if not exists:
+                    post = ChannelPost(
+                        package_id=new_id,
+                        channel_id=chat_id,
+                        message_id=msg_id,
+                        has_media=False
+                    )
+                    db_sqlite.add(post)
+                    posts_added += 1
+                    affected_package_ids.add(new_id)
+                    
+        db_sqlite.commit()
+        # Fix any remaining packages without location (e.g. already existed before this sync)
+        fix_result = fix_package_locations(db_sqlite)
+        return {
+            "added": added_count,
+            "updated": updated_count,
+            "posts_added": posts_added,
+            "locations_fixed": fix_result["updated"],
+            "affected_package_ids": sorted(affected_package_ids),
+            "error": None,
+        }
+    except Exception as e:
+        logger.exception("PG Sync error")
+        return {"error": str(e)}
+    finally:
+        db_pg.close()
