@@ -104,7 +104,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
         sqlite_partners = db_sqlite.query(Partner).all()
 
         # Создаем словарь существующих пакетов по имени
-        existing_pkgs = {p.name: p.id for p in sqlite_packages}
+        existing_pkgs = {p.name: p.id for p in sqlite_packages if not p.source_pg_id}
         existing_pkgs_by_source_id = {
             p.source_pg_id: p.id for p in sqlite_packages if getattr(p, "source_pg_id", None)
         }
