@@ -40,7 +40,13 @@ def _bind_package_id_button() -> list[list[InlineKeyboardButton]]:
 
 
 def _location_packages_panel_kb(location_id: int, packages) -> InlineKeyboardMarkup:
-    rows = [
+    rows = []
+    if not packages:
+        rows.append([InlineKeyboardButton(
+            text="➕ Создать пакет",
+            callback_data=f"loc_pkg_add:{location_id}",
+        )])
+    rows += [
         [InlineKeyboardButton(
             text=f"{pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id})",
             callback_data=f"pkg_panel:{pkg.id}",
@@ -196,11 +202,23 @@ async def location_open(callback: CallbackQuery, state: FSMContext):
             f"📦 Пакетов: <b>{len(packages)}</b>\n"
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{partners_count}</b> всего\n"
             f"📌 Привязанных постов: <b>{posts_count}</b>\n\n"
-            "Выберите пакет:",
+            + ("Выберите пакет:" if packages else "В этой локации пока нет пакетов."),
             reply_markup=_location_packages_panel_kb(loc_id, packages)
         )
     finally:
         db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("loc_pkg_add:"))
+async def location_package_add(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    await state.update_data(location_id=loc_id)
+    await state.set_state(AddPackage.enter_name)
+    await callback.message.edit_text(
+        "📦 Введите название пакета/категории:",
+        reply_markup=cancel_kb(f"loc_open:{loc_id}")
+    )
     await callback.answer()
 
 
@@ -1051,18 +1069,28 @@ async def post_bind_package_id(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    if len(found_packages) > 1:
-        await state.clear()
-        missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
+    if missing_ids:
         await message.answer(
-            "✅ Нашёл несколько пакетов по введённым ID.\n"
-            "Но один Telegram-пост можно привязать только к одному пакету, иначе автообновления будут перетирать текст.\n\n"
-            "Найденные пакеты:\n"
-            + "\n".join(f"• {ref}" for ref in package_refs)
-            + missing_note,
+            "❌ Не все PostgreSQL ID найдены в боте.\n\n"
+            f"Не найдены: <code>{', '.join(map(str, missing_ids))}</code>\n"
+            + ("Найдены:\n" + "\n".join(f"• {ref}" for ref in package_refs) + "\n\n" if package_refs else "")
+            + "Запустите синхронизацию с БД и повторите ввод. Привязка не продолжена.",
             reply_markup=posts_menu_kb()
         )
+        await state.clear()
         return
+
+    await state.update_data(package_id=package_ids[0], package_ids=package_ids)
+    await state.set_state(BindPost.enter_link)
+    await message.answer(
+        f"✅ Найдено пакетов: {len(found_packages)}\n"
+        + "\n".join(f"• {ref}" for ref in package_refs)
+        + "\n\n"
+        "🔗 Отправьте ссылку на пост или введите вручную:\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/123</code>",
+        reply_markup=post_link_or_manual_kb(back_cb="menu:posts")
+    )
 
     await state.update_data(package_id=package_ids[0], package_ids=package_ids)
     await state.set_state(BindPost.enter_link)
@@ -1198,32 +1226,6 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
 
     db = SessionLocal()
     try:
-        if len(package_ids) > 1:
-            package_refs = []
-            for package_id in package_ids:
-                package = crud.get_package(db, package_id)
-                if package:
-                    package_refs.append(format_package_ref(package))
-            await state.clear()
-            return (
-                "❌ Один Telegram-пост нельзя привязать сразу к нескольким пакетам.\n\n"
-                "Иначе при автообновлении пакеты будут перетирать текст друг друга в одном и том же посте.\n\n"
-                "Выбранные пакеты:\n"
-                + "\n".join(f"• {ref}" for ref in package_refs)
-                + "\n\nСоздайте отдельный пост для каждого пакета или используйте несколько постов внутри одного пакета для разбиения по лимиту."
-            )
-
-        existing_post = crud.get_channel_post_by_msg(db, data["channel_id"], data["message_id"])
-        if existing_post and any(package_id != existing_post.package_id for package_id in package_ids):
-            existing_package = crud.get_package(db, existing_post.package_id)
-            await state.clear()
-            return (
-                "❌ Этот Telegram-пост уже привязан к другому пакету.\n\n"
-                f"Пост: {format_post_ref(data['channel_id'], data['message_id'])}\n"
-                f"Текущий пакет: {format_package_ref(existing_package)}\n\n"
-                "Один и тот же пост нельзя привязывать к разным пакетам: при обновлениях они будут перетирать текст друг друга."
-            )
-
         packages = []
         for package_id in package_ids:
             existing_same_package = (

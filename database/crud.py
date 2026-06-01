@@ -264,7 +264,7 @@ def get_reactivatable_partners(db: Session) -> list[Partner]:
 
 def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
-                   notes: str = "", admin_id: Optional[int] = None,
+                   display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
     last = (db.query(Partner)
             .filter(Partner.package_id == package_id)
@@ -275,7 +275,7 @@ def create_partner(db: Session, package_id: int, username: str,
     is_active = end_date >= dt_date.today()
     
     partner = Partner(
-        package_id=package_id, username=username, telegram_id=telegram_id,
+        package_id=package_id, username=username, display_name=display_name, telegram_id=telegram_id,
         start_date=start_date, end_date=end_date, is_active=is_active,
         position=pos, notes=notes, added_by_admin_id=admin_id,
     )
@@ -284,7 +284,7 @@ def create_partner(db: Session, package_id: int, username: str,
     log(db, admin_id=admin_id, admin_username=admin_username,
         entity_type="partner", entity_id=partner.id, entity_name=username,
         action="create",
-        new_value={"username": username, "start": str(start_date), "end": str(end_date)},
+        new_value={"username": username, "display_name": display_name, "start": str(start_date), "end": str(end_date)},
         package_id=package_id)
     return partner
 

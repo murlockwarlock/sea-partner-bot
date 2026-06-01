@@ -11,6 +11,7 @@ from database.models import Partner, Package
 def make_partner(username, telegram_id, start_date, is_active=True):
     p = MagicMock(spec=Partner)
     p.username = username
+    p.display_name = None
     p.telegram_id = telegram_id
     p.start_date = start_date
     p.is_active = is_active
@@ -41,6 +42,16 @@ def test_format_partner_line_without_id():
     assert "@user2" in line
     assert "01.2026" in line
     assert "None" not in line
+
+
+def test_format_partner_line_uses_display_name_without_username():
+    p = make_partner("123456789", 123456789, date(2026, 1, 1))
+    p.display_name = "Ivan Petrov"
+
+    line = format_partner_line(p)
+
+    assert "Ivan Petrov" in line
+    assert "@123456789" not in line
 
 
 def test_format_partner_line_adds_at_sign():

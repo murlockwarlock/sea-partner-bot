@@ -70,7 +70,16 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     Переменные: {username}, {id}, {date}
     Если у партнёра нет telegram_id — строки с {id} удаляются из шаблона.
     """
-    username = partner.username if partner.username.startswith("@") else f"@{partner.username}"
+    raw_username = partner.username or ""
+    display_name = (getattr(partner, "display_name", None) or "").strip()
+    if raw_username.startswith("@"):
+        username = raw_username
+    elif display_name:
+        username = display_name
+    elif raw_username:
+        username = f"@{raw_username}"
+    else:
+        username = display_name or "Без имени"
     date_str = (partner.start_date.strftime("%d.%m.%Y")
                 if partner.start_date.day != 1
                 else partner.start_date.strftime("%m.%Y"))
@@ -106,6 +115,39 @@ def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> st
     if footer:
         parts.append(footer)
     return "\n\n".join(parts) or "Список пуст."
+
+
+def _compose_combined_post_text(post_packages: list[Package]) -> str:
+    parts = []
+    for package in post_packages:
+        active_partners = [p for p in package.partners if p.is_active]
+        text = build_post_text(package, active_partners)
+        if text and text != "Список пуст.":
+            parts.append(text)
+    return _truncate_post_text(post_packages[0], "\n\n".join(parts) or "Список пуст.")
+
+
+def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str) -> str:
+    db = SessionLocal()
+    try:
+        linked_posts = (
+            db.query(ChannelPost)
+            .filter(ChannelPost.channel_id == cp.channel_id, ChannelPost.message_id == cp.message_id)
+            .order_by(ChannelPost.id)
+            .all()
+        )
+        package_ids = [post.package_id for post in linked_posts]
+        if len(set(package_ids)) <= 1:
+            return fallback_text
+        packages = (
+            db.query(Package)
+            .filter(Package.id.in_(package_ids))
+            .order_by(Package.position, Package.id)
+            .all()
+        )
+        return _compose_combined_post_text(packages)
+    finally:
+        db.close()
 
 
 def _truncate_post_text(package: Package, text: str) -> str:
@@ -269,6 +311,7 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     try:
         async with client:
             for cp, text in zip(channel_posts, texts):
+                text = _build_text_for_channel_post(package, cp, text)
                 result = await _edit_post_with_client(
                     client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
                 )
@@ -296,6 +339,7 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     try:
         async with client:
             for cp, text in zip(channel_posts, texts):
+                text = _build_text_for_channel_post(package, cp, text)
                 result = await _edit_post_with_client(
                     client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
                 )

@@ -88,10 +88,21 @@ async def partner_add_location(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(AddPartner.choose_package, F.data.startswith("add_p_pkg:"))
 async def partner_add_package(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        package = crud.get_package(db, pkg_id)
+        if package and package.source_pg_id:
+            await callback.answer(
+                "Это PostgreSQL-пакет. Партнёры добавляются только синхронизацией с БД.",
+                show_alert=True
+            )
+            return
+    finally:
+        db.close()
     await state.update_data(package_id=pkg_id)
     await state.set_state(AddPartner.enter_username)
     await callback.message.edit_text(
-        "✏️ Введите <b>username</b> партнёра (например: <code>@username</code>):",
+        "✏️ Введите <b>username</b> партнёра (например: <code>@username</code>) или имя, если username нет:",
         reply_markup=cancel_kb("back:add_p:package")
     )
     await callback.answer()
@@ -104,8 +115,11 @@ async def partner_add_username(message: Message, state: FSMContext):
         db.close()
         return
     db.close()
-    username = message.text.strip().lstrip("@")
-    await state.update_data(username=f"@{username}")
+    raw_name = message.text.strip()
+    if raw_name.startswith("@"):
+        await state.update_data(username=raw_name, display_name=None)
+    else:
+        await state.update_data(username=raw_name, display_name=raw_name)
     await state.set_state(AddPartner.enter_telegram_id)
     await message.answer(
         "🆔 Отправьте ID пользователя (число) ИЛИ нажмите Пропустить, если хотите резолвить по юзернейму:",
@@ -132,7 +146,7 @@ async def back_add_partner(callback: CallbackQuery, state: FSMContext):
     if step == "username":
         await state.set_state(AddPartner.enter_username)
         await callback.message.edit_text(
-            f"✏️ Введите <b>username</b> партнёра (например: <code>@username</code>):\n\n<i>Текущий пакет: {data.get('pkg_name', '')}</i>",
+            f"✏️ Введите <b>username</b> партнёра (например: <code>@username</code>) или имя, если username нет:\n\n<i>Текущий пакет: {data.get('pkg_name', '')}</i>",
             reply_markup=cancel_kb("back:add_p:package")
         )
     elif step == "id":
@@ -238,6 +252,7 @@ async def _save_partner(message: Message, state: FSMContext, user):
         partner = crud.create_partner(
             db, package_id=data["package_id"],
             username=data["username"], telegram_id=data.get("telegram_id"),
+            display_name=data.get("display_name"),
             start_date=start, end_date=end,
             admin_id=admin_id, admin_username=admin_username,
         )

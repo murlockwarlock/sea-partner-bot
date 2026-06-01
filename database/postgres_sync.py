@@ -159,6 +159,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                     prev.expires_at = op.expires_at
                 if op.username:
                     prev.username = op.username
+                if op.full_name:
+                    prev.full_name = op.full_name
 
         # Индекс существующих партнёров SQLite для быстрого поиска при обновлении
         # key: (package_id, telegram_id) -> Partner
@@ -183,7 +185,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
             if not start or not end:
                 continue
 
-            uname = op.username or str(op.user_id)
+            display_name = (op.full_name or "").strip() or None
+            uname = op.username or display_name or str(op.user_id)
             if not uname.startswith("@") and not uname.isdigit():
                 uname = f"@{uname}"
 
@@ -197,6 +200,13 @@ def sync_partners_from_pg(db_sqlite) -> dict:
             if existing:
                 changed = False
                 # Обновляем даты из PG, если они изменились.
+                expected_username = uname
+                if existing.username != expected_username:
+                    existing.username = expected_username
+                    changed = True
+                if getattr(existing, "display_name", None) != display_name:
+                    existing.display_name = display_name
+                    changed = True
                 if existing.start_date != start:
                     existing.start_date = start
                     changed = True
@@ -217,6 +227,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                     db=db_sqlite,
                     package_id=new_pkg_id,
                     username=uname,
+                    display_name=display_name,
                     start_date=start,
                     end_date=end,
                     telegram_id=op.user_id,

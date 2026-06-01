@@ -111,6 +111,7 @@ class Partner(Base):
     package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
 
     username = Column(String(100), nullable=False)
+    display_name = Column(String(200), nullable=True)
     telegram_id = Column(BigInteger, nullable=True)
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=False)
@@ -241,6 +242,9 @@ def init_db():
             if "source_pg_id" not in package_columns:
                 conn.exec_driver_sql("ALTER TABLE packages ADD COLUMN source_pg_id BIGINT")
                 conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_packages_source_pg_id ON packages(source_pg_id)")
+            partner_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(partners)").fetchall()}
+            if "display_name" not in partner_columns:
+                conn.exec_driver_sql("ALTER TABLE partners ADD COLUMN display_name VARCHAR(200)")
 
 
 def get_session():
