@@ -186,8 +186,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 continue
 
             display_name = (op.full_name or "").strip() or None
-            uname = op.username or display_name or str(op.user_id)
-            if not uname.startswith("@") and not uname.isdigit():
+            uname = op.username or str(op.user_id)
+            if op.username and not uname.startswith("@") and not uname.isdigit():
                 uname = f"@{uname}"
 
             # Ищем уже существующего партнёра в SQLite (по telegram_id или username)
