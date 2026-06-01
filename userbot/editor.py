@@ -118,13 +118,27 @@ def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> st
 
 
 def _compose_combined_post_text(post_packages: list[Package]) -> str:
-    parts = []
+    if not post_packages:
+        return "Список пуст."
+
+    header = ""
+    footer = ""
+    partner_lines = []
     for package in post_packages:
+        pkg_header, pkg_footer = _prepare_template_text(package, for_aiogram=False)
+        if not header and pkg_header:
+            header = pkg_header
+        if not footer and pkg_footer:
+            footer = pkg_footer
+
+        partner_template = getattr(package, "partner_line_template", None)
+        if not isinstance(partner_template, str) or not partner_template:
+            partner_template = DEFAULT_PARTNER_TEMPLATE
         active_partners = [p for p in package.partners if p.is_active]
-        text = build_post_text(package, active_partners)
-        if text and text != "Список пуст.":
-            parts.append(text)
-    return _truncate_post_text(post_packages[0], "\n\n".join(parts) or "Список пуст.")
+        partner_lines.extend(format_partner_line(p, partner_template) for p in active_partners)
+
+    text = _compose_post_text(header, partner_lines, footer)
+    return _truncate_post_text(post_packages[0], text)
 
 
 def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str) -> str:

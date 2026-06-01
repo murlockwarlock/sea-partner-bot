@@ -4,7 +4,10 @@ import pytest
 from datetime import date
 from unittest.mock import MagicMock
 
-from userbot.editor import format_partner_line, build_post_text, build_post_texts_for_posts
+from userbot.editor import (
+    format_partner_line, build_post_text, build_post_texts_for_posts,
+    _compose_combined_post_text,
+)
 from database.models import Partner, Package
 
 
@@ -23,6 +26,8 @@ def make_package(header="", footer="", name="TestPkg"):
     pkg.header_text = header
     pkg.footer_text = footer
     pkg.name = name
+    pkg.partner_line_template = None
+    pkg.partners = []
     return pkg
 
 
@@ -157,3 +162,17 @@ def test_build_post_texts_for_posts_splits_long_partner_list():
     assert all(len(text) <= 4096 for text in texts)
     assert "@very_long_username_0000" in texts[0]
     assert "@very_long_username_0100" in "\n".join(texts)
+
+
+def test_compose_combined_post_text_keeps_partners_together():
+    p1 = make_package(header="HEADER", footer="FOOTER", name="Pkg1")
+    p1.partners = [make_partner("@first", 1, date(2025, 1, 1))]
+    p2 = make_package(header="SECOND HEADER", footer="SECOND FOOTER", name="Pkg2")
+    p2.partners = [make_partner("@second", 2, date(2025, 1, 1))]
+
+    text = _compose_combined_post_text([p1, p2])
+
+    assert text.count("HEADER") == 1
+    assert "SECOND HEADER" not in text
+    assert "SECOND FOOTER" not in text
+    assert text.index("HEADER") < text.index("@first") < text.index("@second") < text.index("FOOTER")

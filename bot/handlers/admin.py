@@ -792,8 +792,10 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
         db.commit()
         db.refresh(pkg)
         channel_posts = crud.get_channel_posts(db, pkg.id)
+        context = _package_posts_context(pkg, channel_posts)
 
-        await state.clear()
+        await state.set_state(EditTemplate.choose_part)
+        await state.update_data(new_text=None, part=None)
         await notify_log_chat(
             callback.bot,
             f"✏️ [{admin_username or admin_id}] обновил оформление поста\n"
@@ -801,10 +803,14 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
             f"Поле: <code>{part}</code>"
         )
         await callback.message.edit_text(
-            f"✅ Оформление поста для пакета <b>{pkg.name}</b> обновлено!",
-            reply_markup=_package_panel_kb(pkg.id, pkg.location_id)
-            if data.get("template_back_cb", "").startswith("pkg_panel:")
-            else packages_menu_kb()
+            f"✅ Оформление поста для пакета <b>{pkg.name}</b> обновлено.\n\n"
+            f"{context}\n\n"
+            "Выберите следующую часть поста:",
+            reply_markup=template_part_kb(
+                back_cb=f"pkg_panel:{pkg.id}"
+                if data.get("template_back_cb", "").startswith("pkg_panel:")
+                else "back:etpl:package"
+            )
         )
         if channel_posts:
             await update_package_posts(pkg, channel_posts)
