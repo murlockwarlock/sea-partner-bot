@@ -10,7 +10,7 @@ from bot.keyboards.admin_kb import (
     cancel_kb, main_menu_kb, media_menu_kb
 )
 from bot.states import AddMedia, DeleteMedia
-from bot.utils import admin_only_cb, admin_only, get_admin_info
+from bot.utils import admin_only_cb, admin_only, get_admin_info, format_package_ref, format_post_ref
 from database.models import SessionLocal
 from database import crud
 from userbot.editor import update_package_posts
@@ -20,6 +20,23 @@ router = Router()
 
 # Буфер для альбомов: media_group_id → [file_id, ...]
 _album_buffer: dict[str, list[dict]] = {}
+
+
+def _package_context(package, posts=None) -> str:
+    if not package:
+        return "📦 <b>Пакет:</b> не найден"
+    lines = [f"📦 <b>Пакет:</b> {format_package_ref(package)}"]
+    if posts is not None:
+        if posts:
+            lines.append("📌 <b>Привязанные посты:</b>")
+            for post in posts[:5]:
+                media_mark = " 🖼" if post.has_media else ""
+                lines.append(f"• {format_post_ref(post.channel_id, post.message_id)}{media_mark}")
+            if len(posts) > 5:
+                lines.append(f"• ... ещё {len(posts) - 5}")
+        else:
+            lines.append("📌 <b>Привязанные посты:</b> нет")
+    return "\n".join(lines)
 
 
 # ── Добавить медиа ────────────────────────────────────────────
@@ -68,10 +85,18 @@ async def media_add_location(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(AddMedia.choose_package, F.data.startswith("add_m_pkg:"))
 async def media_add_package(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
-    await state.update_data(package_id=pkg_id)
+    db = SessionLocal()
+    try:
+        package = crud.get_package(db, pkg_id)
+        posts = crud.get_channel_posts(db, pkg_id)
+        context = _package_context(package, posts)
+    finally:
+        db.close()
+    await state.update_data(package_id=pkg_id, package_context=context)
     await state.set_state(AddMedia.receive_media)
     await callback.message.edit_text(
-        "🖼 Отправьте фото, видео или альбом.\n\n"
+        f"🖼 <b>Добавление медиа</b>\n\n{context}\n\n"
+        "Отправьте фото, видео или альбом.\n\n"
         "<i>Медиа будет прикреплено к пакету. Текст поста будет использован как подпись (caption).</i>",
         reply_markup=cancel_kb("menu:media")
     )
@@ -203,7 +228,9 @@ async def media_list_package(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     try:
         package = crud.get_package(db, pkg_id)
+        posts = crud.get_channel_posts(db, pkg_id)
         media_list = crud.get_media(db, pkg_id)
+        context = _package_context(package, posts)
     finally:
         db.close()
 
@@ -212,7 +239,7 @@ async def media_list_package(callback: CallbackQuery, state: FSMContext):
         return
 
     type_icons = {"photo": "🖼", "video": "🎬", "document": "📄"}
-    lines = [f"🖼 <b>Медиа пакета «{package.name}»:</b>\n"]
+    lines = [f"🖼 <b>Медиа пакета</b>\n\n{context}\n"]
     for m in media_list:
         icon = type_icons.get(m.file_type, "📎")
         lines.append(f"{m.position + 1}. {icon} {m.file_type} — ID: <code>{m.file_id[:20]}...</code>")
@@ -261,7 +288,10 @@ async def media_delete_package(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
     db = SessionLocal()
     try:
+        package = crud.get_package(db, pkg_id)
+        posts = crud.get_channel_posts(db, pkg_id)
         media_list = crud.get_media(db, pkg_id)
+        context = _package_context(package, posts)
     finally:
         db.close()
 
@@ -269,10 +299,10 @@ async def media_delete_package(callback: CallbackQuery, state: FSMContext):
         await callback.answer("К пакету нет медиа!", show_alert=True)
         return
 
-    await state.update_data(package_id=pkg_id)
+    await state.update_data(package_id=pkg_id, package_context=context)
     await state.set_state(DeleteMedia.choose_media)
     await callback.message.edit_text(
-        "Выберите медиа для удаления:",
+        f"🗑 <b>Удаление медиа</b>\n\n{context}\n\nВыберите медиа для удаления:",
         reply_markup=media_kb(media_list, "dm_item", back_cb="menu:media")
     )
     await callback.answer()
@@ -281,10 +311,11 @@ async def media_delete_package(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(DeleteMedia.choose_media, F.data.startswith("dm_item:"))
 async def media_delete_confirm(callback: CallbackQuery, state: FSMContext):
     media_id = int(callback.data.split(":")[1])
+    data = await state.get_data()
     await state.update_data(media_id=media_id)
     await state.set_state(DeleteMedia.confirm)
     await callback.message.edit_text(
-        "⚠️ Удалить это медиа?",
+        f"⚠️ <b>Удалить это медиа?</b>\n\n{data.get('package_context', '')}",
         reply_markup=confirm_kb(f"dm_confirm:{media_id}", "menu:media")
     )
     await callback.answer()
