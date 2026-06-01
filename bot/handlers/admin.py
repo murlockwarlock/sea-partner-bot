@@ -82,7 +82,7 @@ def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboar
             InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"pkgact:preview:{package_id}"),
             InlineKeyboardButton(text="ℹ️ Посты", callback_data=f"pkgact:posts:{package_id}"),
         ],
-        [InlineKeyboardButton(text="✏️ Шаблон", callback_data=f"pkgact:template:{package_id}")],
+        [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"pkgact:template:{package_id}")],
         [InlineKeyboardButton(text="🔔 Админ уведомлений", callback_data=f"pkgact:admin:{package_id}")],
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data=f"pkgact:delete:{package_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к пакетам", callback_data=loc_back)],
@@ -631,7 +631,7 @@ async def pkg_edit_template_loc(callback: CallbackQuery, state: FSMContext):
     await state.update_data(location_id=loc_id_raw)
     await state.set_state(EditTemplate.choose_package)
     await callback.message.edit_text(
-        "📦 Выберите пакет:",
+        "📦 Выберите пакет для настройки оформления поста:",
         reply_markup=packages_kb(packages, "etpl_pkg", back_cb="back:etpl:location")
     )
     await callback.answer()
@@ -643,7 +643,7 @@ async def pkg_edit_template_pkg(callback: CallbackQuery, state: FSMContext):
     await state.update_data(package_id=pkg_id)
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
-        "Что редактировать?",
+        "✏️ <b>Оформление поста</b>\n\nВыберите часть поста:",
         reply_markup=template_part_kb(back_cb="back:etpl:package")
     )
     await callback.answer()
@@ -661,20 +661,20 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
     db.close()
     
     await state.set_state(EditTemplate.enter_text)
-    part_name = {"header": "шапку", "footer": "подвал",
-                 "partner_template": "формат строки партнёра"}.get(part, part)
+    part_name = {"header": "шапку поста", "footer": "подвал поста",
+                 "partner_template": "формат партнёра в посте"}.get(part, part)
     if part == "partner_template":
         current_text = package.partner_line_template or ""
         default_tpl = "{username}\nID {id} с {date}"
         display_tpl = current_text if current_text else default_tpl
         hint = (
-            "🧩 Введите шаблон строки партнёра.\n\n"
+            "🧩 Введите формат одной строки партнёра в посте.\n\n"
             "Доступные переменные:\n"
             "  <code>{username}</code> — @юзернейм\n"
             "  <code>{id}</code> — Telegram ID (строки с {id} удаляются если ID нет)\n"
             "  <code>{date}</code> — дата начала (ММ.ГГГГ или ДД.ММ.ГГГГ)\n\n"
             "Переносы строк работают как обычно.\n\n"
-            "Текущий шаблон:\n<code>" + display_tpl + "</code>"
+            "Текущий формат:\n<code>" + display_tpl + "</code>"
         )
         await callback.message.edit_text(hint, reply_markup=cancel_kb("back:etpl:part"))
         await callback.answer()
@@ -765,12 +765,12 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         await notify_log_chat(
             callback.bot,
-            f"✏️ [{admin_username or admin_id}] обновил шаблон пакета\n"
+            f"✏️ [{admin_username or admin_id}] обновил оформление поста\n"
             f"Пакет: {format_package_ref(pkg)}\n"
             f"Поле: <code>{part}</code>"
         )
         await callback.message.edit_text(
-            f"✅ Шаблон пакета <b>{pkg.name}</b> обновлён!",
+            f"✅ Оформление поста для пакета <b>{pkg.name}</b> обновлено!",
             reply_markup=_package_panel_kb(pkg.id, pkg.location_id)
             if data.get("template_back_cb", "").startswith("pkg_panel:")
             else packages_menu_kb()
@@ -1061,7 +1061,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             await state.update_data(template_back_cb=f"pkg_panel:{pkg_id}")
             await state.set_state(EditTemplate.choose_part)
             await callback.message.edit_text(
-                f"✏️ <b>Шаблон: {format_package_ref(pkg)}</b>\n\nЧто редактировать?",
+                f"✏️ <b>Оформление поста: {format_package_ref(pkg)}</b>\n\nВыберите часть поста:",
                 reply_markup=template_part_kb(back_cb=f"pkg_panel:{pkg_id}")
             )
             await callback.answer()
@@ -1529,7 +1529,7 @@ async def back_etpl_package(callback: CallbackQuery, state: FSMContext):
 async def back_etpl_part(callback: CallbackQuery, state: FSMContext):
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
-        "Что редактировать?",
+        "✏️ <b>Оформление поста</b>\n\nВыберите часть поста:",
         reply_markup=template_part_kb(back_cb="back:etpl:package")
     )
     await callback.answer()

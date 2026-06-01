@@ -9,7 +9,7 @@ from database.models import Location, Package, Partner, ChannelPost, MediaAttach
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📍 Локации (Города)", callback_data="menu:locations")],
-        [InlineKeyboardButton(text="📦 Пакеты (Шаблоны постов)", callback_data="menu:packages")],
+        [InlineKeyboardButton(text="📦 Пакеты", callback_data="menu:packages")],
         [InlineKeyboardButton(text="🗂 Партнёры (Люди в списке)", callback_data="menu:partners")],
         [InlineKeyboardButton(text="📌 Привязка постов из канала", callback_data="menu:posts")],
 
@@ -47,7 +47,7 @@ def packages_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Добавить пакет", callback_data="package:add")],
         [InlineKeyboardButton(text="📋 Список пакетов", callback_data="package:list")],
-        [InlineKeyboardButton(text="✏️ Редактировать шаблон поста", callback_data="package:edit_template")],
+        [InlineKeyboardButton(text="✏️ Оформление поста", callback_data="package:edit_template")],
         [InlineKeyboardButton(text="🔔 Назначить админа", callback_data="package:set_admin")],
         [InlineKeyboardButton(text="↕️ Изменить локацию пакета", callback_data="package:move")],
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data="package:delete")],
@@ -199,9 +199,9 @@ def preview_confirm_kb(apply_data: str, edit_again_data: str) -> InlineKeyboardM
 
 def template_part_kb(back_cb: str = "menu:packages") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📝 Редактировать шапку", callback_data="tpl:header")],
-        [InlineKeyboardButton(text="📝 Редактировать подвал", callback_data="tpl:footer")],
-        [InlineKeyboardButton(text="🧩 Формат строки партнёра", callback_data="tpl:partner_template")],
+        [InlineKeyboardButton(text="📝 Шапка поста", callback_data="tpl:header")],
+        [InlineKeyboardButton(text="📝 Подвал поста", callback_data="tpl:footer")],
+        [InlineKeyboardButton(text="🧩 Формат партнёра в посте", callback_data="tpl:partner_template")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)],
     ])
 
