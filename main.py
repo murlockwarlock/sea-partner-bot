@@ -55,13 +55,19 @@ async def main():
         bot = Bot(
             token=BOT_TOKEN,
             session=session,
-            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+            default=DefaultBotProperties(
+                parse_mode=ParseMode.HTML,
+                link_preview_is_disabled=True,
+            ),
         )
         logger.info(f"Используется прокси для Bot API: {PROXY_URL}")
     else:
         bot = Bot(
             token=BOT_TOKEN,
-            default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+            default=DefaultBotProperties(
+                parse_mode=ParseMode.HTML,
+                link_preview_is_disabled=True,
+            ),
         )
 
     # Запускаем планировщик
