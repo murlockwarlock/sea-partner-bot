@@ -99,6 +99,23 @@ def _template_text_preview(text: str) -> str:
     return html.escape(preview)
 
 
+def _package_posts_context(package, posts) -> str:
+    if not package:
+        return "📦 <b>Пакет:</b> не найден"
+    lines = [f"📦 <b>Пакет:</b> {format_package_ref(package)}"]
+    if not posts:
+        lines.append("📌 <b>Привязанные посты:</b> нет")
+        return "\n".join(lines)
+
+    lines.append("📌 <b>Привязанные посты:</b>")
+    for post in posts[:10]:
+        media_mark = " 🖼" if post.has_media else ""
+        lines.append(f"• {format_post_ref(post.channel_id, post.message_id)}{media_mark}")
+    if len(posts) > 10:
+        lines.append(f"• ... ещё {len(posts) - 10}")
+    return "\n".join(lines)
+
+
 def _append_limited_report_line(lines: list[str], line: str, limit: int = REFRESH_REPORT_LIMIT) -> bool:
     current_len = sum(len(item) + 1 for item in lines)
     if current_len + len(line) + 1 > limit:
@@ -640,10 +657,17 @@ async def pkg_edit_template_loc(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(EditTemplate.choose_package, F.data.startswith("etpl_pkg:"))
 async def pkg_edit_template_pkg(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        package = crud.get_package(db, pkg_id)
+        posts = crud.get_channel_posts(db, pkg_id)
+        context = _package_posts_context(package, posts)
+    finally:
+        db.close()
     await state.update_data(package_id=pkg_id)
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
-        "✏️ <b>Оформление поста</b>\n\nВыберите часть поста:",
+        f"✏️ <b>Оформление поста</b>\n\n{context}\n\nВыберите часть поста:",
         reply_markup=template_part_kb(back_cb="back:etpl:package")
     )
     await callback.answer()
@@ -658,6 +682,8 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
     
     db = SessionLocal()
     package = crud.get_package(db, pkg_id)
+    posts = crud.get_channel_posts(db, pkg_id)
+    context = _package_posts_context(package, posts)
     db.close()
     
     await state.set_state(EditTemplate.enter_text)
@@ -669,6 +695,7 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
         display_tpl = current_text if current_text else default_tpl
         hint = (
             "🧩 Введите формат одной строки партнёра в посте.\n\n"
+            f"{context}\n\n"
             "Доступные переменные:\n"
             "  <code>{username}</code> — @юзернейм\n"
             "  <code>{id}</code> — Telegram ID (строки с {id} удаляются если ID нет)\n"
@@ -682,7 +709,11 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
 
     current_text = package.header_text if part == "header" else package.footer_text
     
-    msg_text = f"📝 Введите новый текст для <b>{part_name}</b>:\n<i>HTML поддерживается: &lt;b&gt;, &lt;i&gt;, &lt;a href&gt;, &lt;code&gt;</i>\n\n"
+    msg_text = (
+        f"📝 Введите новый текст для <b>{part_name}</b>:\n\n"
+        f"{context}\n\n"
+        "<i>HTML поддерживается: &lt;b&gt;, &lt;i&gt;, &lt;a href&gt;, &lt;code&gt;</i>\n\n"
+    )
     if current_text:
         msg_text += f"Текущий текст:\n{_template_text_preview(current_text)}"
     else:
@@ -789,11 +820,21 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
 async def pkg_edit_template_again(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     part = data.get("part", "header")
-    label = {"header": "шапку", "footer": "подвал",
-             "partner_template": "формат партнёра"}.get(part, part)
+    pkg_id = data.get("package_id")
+    label = {"header": "шапку поста", "footer": "подвал поста",
+             "partner_template": "формат партнёра в посте"}.get(part, part)
+    context = ""
+    if pkg_id:
+        db = SessionLocal()
+        try:
+            package = crud.get_package(db, pkg_id)
+            posts = crud.get_channel_posts(db, pkg_id)
+            context = "\n\n" + _package_posts_context(package, posts)
+        finally:
+            db.close()
     await state.set_state(EditTemplate.enter_text)
     await callback.message.edit_text(
-        f"📝 Введите новый текст для <b>{label}</b> (попробуйте снова):",
+        f"📝 Введите новый текст для <b>{label}</b> (попробуйте снова):{context}",
         reply_markup=cancel_kb("menu:packages")
     )
     await callback.answer()
@@ -1025,9 +1066,11 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             return
 
         if action == "bind":
+            posts = crud.get_channel_posts(db, pkg_id)
             await state.set_state(BindPost.enter_link)
             await callback.message.edit_text(
-                f"📌 <b>Привязка поста</b>\nПакет: {format_package_ref(pkg)}\n\n"
+                f"📌 <b>Привязка поста</b>\n\n"
+                f"{_package_posts_context(pkg, posts)}\n\n"
                 "Отправьте ссылку на пост или введите вручную:\n"
                 "• <code>https://t.me/channel/123</code>\n"
                 "• <code>https://t.me/c/1234567890/123</code>",
@@ -1037,9 +1080,10 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             return
 
         if action == "preview":
+            posts = crud.get_channel_posts(db, pkg_id)
             text = build_post_text(pkg, [p for p in pkg.partners if p.is_active], for_aiogram=True)
             await callback.message.edit_text(
-                f"🔍 <b>Предпросмотр: {format_package_ref(pkg)} ({len(text)} симв.)</b>"
+                f"🔍 <b>Предпросмотр поста ({len(text)} симв.)</b>\n\n{_package_posts_context(pkg, posts)}"
             )
             await callback.message.answer(text or "Пост пуст.", reply_markup=_package_panel_kb(pkg_id, pkg.location_id))
             await callback.answer()
@@ -1058,10 +1102,11 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             return
 
         if action == "template":
+            posts = crud.get_channel_posts(db, pkg_id)
             await state.update_data(template_back_cb=f"pkg_panel:{pkg_id}")
             await state.set_state(EditTemplate.choose_part)
             await callback.message.edit_text(
-                f"✏️ <b>Оформление поста: {format_package_ref(pkg)}</b>\n\nВыберите часть поста:",
+                f"✏️ <b>Оформление поста</b>\n\n{_package_posts_context(pkg, posts)}\n\nВыберите часть поста:",
                 reply_markup=template_part_kb(back_cb=f"pkg_panel:{pkg_id}")
             )
             await callback.answer()
@@ -1527,9 +1572,20 @@ async def back_etpl_package(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "back:etpl:part")
 async def back_etpl_part(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    pkg_id = data.get("package_id")
+    context = ""
+    if pkg_id:
+        db = SessionLocal()
+        try:
+            package = crud.get_package(db, pkg_id)
+            posts = crud.get_channel_posts(db, pkg_id)
+            context = _package_posts_context(package, posts) + "\n\n"
+        finally:
+            db.close()
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
-        "✏️ <b>Оформление поста</b>\n\nВыберите часть поста:",
+        f"✏️ <b>Оформление поста</b>\n\n{context}Выберите часть поста:",
         reply_markup=template_part_kb(back_cb="back:etpl:package")
     )
     await callback.answer()
@@ -1693,12 +1749,14 @@ async def post_preview_package(callback: CallbackQuery, state: FSMContext):
         # Для предпросмотра передаём for_aiogram=True, чтобы не ломать теги
         text = build_post_text(package, active, for_aiogram=True)
         media_count = len(package.media)
+        posts = crud.get_channel_posts(db, pkg_id)
+        context = _package_posts_context(package, posts)
     finally:
         db.close()
 
     media_note = f"\n🖼 Медиа: {media_count} файл(ов)" if media_count else ""
     await state.clear()
-    await callback.message.answer(f"🔍 <b>Предпросмотр «{package.name}» ({len(text)} симв.):</b>{media_note}")
+    await callback.message.answer(f"🔍 <b>Предпросмотр поста ({len(text)} симв.):</b>{media_note}\n\n{context}")
     await callback.message.answer(text or "Пост пуст.", reply_markup=posts_menu_kb())
     await callback.answer()
 
@@ -1738,7 +1796,9 @@ async def post_unbind_location(callback: CallbackQuery, state: FSMContext):
 async def post_unbind_package(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
     db = SessionLocal()
+    package = crud.get_package(db, pkg_id)
     posts = crud.get_channel_posts(db, pkg_id)
+    context = _package_posts_context(package, posts)
     db.close()
 
     if not posts:
@@ -1748,7 +1808,7 @@ async def post_unbind_package(callback: CallbackQuery, state: FSMContext):
     await state.update_data(package_id=pkg_id)
     await state.set_state(UnbindPost.choose_post)
     await callback.message.edit_text(
-        "Выберите пост для отвязки:",
+        f"❌ <b>Отвязка поста</b>\n\n{context}\n\nВыберите пост для отвязки:",
         reply_markup=channel_posts_kb(posts, "unbind_post", back_cb="menu:posts")
     )
     await callback.answer()
