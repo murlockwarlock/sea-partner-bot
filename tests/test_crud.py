@@ -190,6 +190,18 @@ def test_get_channel_post_by_msg(db, package):
     assert found.message_id == 999
 
 
+def test_get_channel_posts_by_msg_returns_all_bound_packages(db, location):
+    p1 = crud.create_package(db, location.id, "Пакет 1")
+    p2 = crud.create_package(db, location.id, "Пакет 2")
+    db.commit()
+    crud.add_channel_post(db, p1.id, "@chan", 999)
+    crud.add_channel_post(db, p2.id, "@chan", 999)
+    db.commit()
+
+    found = crud.get_channel_posts_by_msg(db, "@chan", 999)
+    assert [cp.package_id for cp in found] == [p1.id, p2.id]
+
+
 def test_remove_channel_post(db, package):
     cp = crud.add_channel_post(db, package.id, "@chan", 1)
     db.commit()

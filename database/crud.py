@@ -370,6 +370,13 @@ def get_channel_post_by_msg(db: Session, channel_id: str, message_id: int) -> Op
             .first())
 
 
+def get_channel_posts_by_msg(db: Session, channel_id: str, message_id: int) -> list[ChannelPost]:
+    return (db.query(ChannelPost)
+            .filter(ChannelPost.channel_id == channel_id, ChannelPost.message_id == message_id)
+            .order_by(ChannelPost.id.asc())
+            .all())
+
+
 def add_channel_post(db: Session, package_id: int, channel_id: str, message_id: int,
                      has_media: bool = False, album_message_ids: Optional[list] = None,
                      admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> ChannelPost:

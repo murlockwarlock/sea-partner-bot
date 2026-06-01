@@ -14,7 +14,7 @@ from bot.keyboards.admin_kb import (
     cancel_kb, main_menu_kb, history_menu_kb, posts_menu_kb
 )
 from bot.states import ViewHistory, FindPost
-from bot.utils import admin_only_cb, admin_only, parse_post_link, make_post_link
+from bot.utils import admin_only_cb, admin_only, parse_post_link, make_post_link, format_package_ref
 from database.models import SessionLocal
 from database import crud
 from userbot.editor import get_post_info, build_post_text
@@ -350,17 +350,17 @@ async def find_post_by_link(message: Message, state: FSMContext):
 
     # Ищем в БД
     try:
-        cp = crud.get_channel_post_by_msg(db, channel_id, message_id)
+        linked_posts = crud.get_channel_posts_by_msg(db, channel_id, message_id)
         package_info = ""
-        if cp:
-            pkg = crud.get_package(db, cp.package_id)
-            if pkg:
-                loc = crud.get_location(db, pkg.location_id)
-                package_info = (
-                    f"\n\n📦 <b>Пакет в системе:</b>\n"
-                    f"  {loc.emoji if loc else ''} {loc.name if loc else '—'} → "
-                    f"{pkg.emoji} {pkg.name}"
-                )
+        if linked_posts:
+            package_lines = []
+            for cp in linked_posts:
+                pkg = crud.get_package(db, cp.package_id)
+                if pkg:
+                    package_lines.append(f"  • {format_package_ref(pkg)}")
+            if package_lines:
+                label = "Пакеты в системе" if len(package_lines) > 1 else "Пакет в системе"
+                package_info = f"\n\n📦 <b>{label}:</b>\n" + "\n".join(package_lines)
     finally:
         db.close()
 
