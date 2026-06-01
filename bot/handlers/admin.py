@@ -1375,7 +1375,6 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
     try:
         if post_info and post_info.get("text"):
             db2 = SessionLocal()
-            tpl_parts = []
             import_summaries = []
             try:
                 result = None
@@ -1401,18 +1400,6 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
                         import_summaries.append(
                             f"• {pkg_label}: найдено {result['parsed']}, добавлено {len(result['added'])}, уже были {len(result['skipped'])}"
                         )
-                    # Авто-импорт шапки/подвала если в пакете ещё пусто
-                    if pkg and (not pkg.header_text or not pkg.footer_text):
-                        ext_header, ext_footer = crud.extract_header_footer_from_post(post_info["text"])
-                        changed_parts = []
-                        if not pkg.header_text and ext_header:
-                            pkg.header_text = ext_header
-                            changed_parts.append("шапка")
-                        if not pkg.footer_text and ext_footer:
-                            pkg.footer_text = ext_footer
-                            changed_parts.append("подвал")
-                        if changed_parts:
-                            tpl_parts.append(f"{pkg_label}: {', '.join(changed_parts)}")
                 db2.commit()
             finally:
                 db2.close()
@@ -1430,8 +1417,6 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
                 )
                 if any("добавлено 0" not in summary for summary in import_summaries):
                     import_note += "\n⚠️ Проверьте даты окончания у импортированных партнёров!"
-            if tpl_parts:
-                import_note += f"\n📋 Из поста в пакет импортированы: {', '.join(tpl_parts)}"
         else:
             import_note = "\n\n⚠️ Не удалось получить текст поста (userbot не настроен или ошибка доступа)."
     except asyncio.TimeoutError:
