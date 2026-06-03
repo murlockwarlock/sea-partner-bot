@@ -41,14 +41,13 @@ def _bind_package_id_button() -> list[list[InlineKeyboardButton]]:
 
 def _location_packages_panel_kb(location_id: int, packages) -> InlineKeyboardMarkup:
     rows = []
-    if not packages:
-        rows.append([InlineKeyboardButton(
-            text="➕ Создать пакет",
-            callback_data=f"loc_pkg_add:{location_id}",
-        )])
     rows.append([InlineKeyboardButton(
         text="📎 Прикрепить существующий пакет",
         callback_data=f"loc_pkg_attach:{location_id}",
+    )])
+    rows.append([InlineKeyboardButton(
+        text="🔢 Ввести ID пакетов PostgreSQL",
+        callback_data=f"bind_pkg_by_id_loc:{location_id}",
     )])
     rows += [
         [InlineKeyboardButton(
@@ -330,6 +329,91 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
     finally:
         db.close()
     await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bind_pkg_by_id_loc:"))
+async def location_package_add_by_id(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    loc = crud.get_location(db, loc_id)
+    db.close()
+    if not loc:
+        await callback.answer("Пост не найден.", show_alert=True)
+        return
+    await state.update_data(target_location_id=loc_id)
+    await state.set_state(MovePackage.choose_package)
+    await callback.message.edit_text(
+        f"🔢 Введите ID пакетов из PostgreSQL для поста <b>{loc.name}</b>.\n"
+        "Можно несколько через запятую: <code>22, 7, 1</code>",
+        reply_markup=cancel_kb(f"loc_open:{loc_id}")
+    )
+    await callback.answer()
+
+
+@router.message(MovePackage.choose_package)
+async def location_package_add_by_id_input(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = message.text.strip()
+    package_ids_raw = [int(x) for x in re.findall(r"\d+", text)]
+    package_ids_raw = list(dict.fromkeys(package_ids_raw))
+    if not package_ids_raw:
+        db.close()
+        await message.answer("❌ Введите один или несколько ID через запятую:", reply_markup=cancel_kb("menu:locations"))
+        return
+
+    data = await state.get_data()
+    target_location_id = data.get("target_location_id")
+
+    found_packages = []
+    missing_ids = []
+    for pg_id in package_ids_raw:
+        pkg = crud.get_package_by_source_pg_id(db, pg_id)
+        if pkg:
+            found_packages.append(pkg)
+        else:
+            missing_ids.append(pg_id)
+
+    if not found_packages:
+        db.close()
+        await message.answer(
+            f"❌ Пакеты не найдены: <code>{', '.join(map(str, missing_ids or package_ids_raw))}</code>",
+            reply_markup=cancel_kb(f"loc_open:{target_location_id}")
+        )
+        await state.clear()
+        return
+
+    moved = 0
+    for pkg in found_packages:
+        if pkg.location_id != target_location_id:
+            old_loc = pkg.location_id
+            pkg.location_id = target_location_id
+            crud.log(
+                db, admin_id=message.from_user.id,
+                admin_username=f"@{message.from_user.username}" if message.from_user.username else None,
+                entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
+                action="update", old_value={"location_id": old_loc},
+                new_value={"location_id": target_location_id}, package_id=pkg.id
+            )
+            moved += 1
+
+    db.commit()
+    await state.clear()
+
+    loc = crud.get_location(db, target_location_id)
+    packages = crud.get_packages(db, target_location_id)
+    db.close()
+
+    missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
+    await message.answer(
+        f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}{missing_note}",
+        reply_markup=_location_packages_panel_kb(target_location_id, packages)
+    )
 
 
 @router.callback_query(F.data.startswith("pkg_panel:"))
