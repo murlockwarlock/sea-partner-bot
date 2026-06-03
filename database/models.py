@@ -51,6 +51,11 @@ class Location(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(100), nullable=False, unique=True)
     emoji = Column(String(20), default="📍")
+    # Шаблон поста (на уровне локации)
+    header_text = Column(Text, default="")
+    footer_text = Column(Text, default="")
+    partner_line_template = Column(Text, nullable=True)
+    notification_admin_id = Column(BigInteger, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     packages = relationship("Package", back_populates="location",

@@ -106,8 +106,18 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
 
 
 def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str]:
-    header = (package.header_text or "").strip()
-    footer = (package.footer_text or "").strip()
+    loc = getattr(package, 'location', None)
+    loc_header = ""
+    loc_footer = ""
+    if loc and not isinstance(loc, type(None)):
+        h = getattr(loc, 'header_text', None)
+        f = getattr(loc, 'footer_text', None)
+        if isinstance(h, str):
+            loc_header = h
+        if isinstance(f, str):
+            loc_footer = f
+    header = (loc_header or getattr(package, 'header_text', None) or "").strip()
+    footer = (loc_footer or getattr(package, 'footer_text', None) or "").strip()
 
     if not for_aiogram:
         header = header.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
@@ -140,7 +150,15 @@ def _compose_combined_post_text(post_packages: list[Package]) -> str:
         if not footer and pkg_footer:
             footer = pkg_footer
 
-        partner_template = getattr(package, "partner_line_template", None)
+        loc = getattr(package, 'location', None)
+        pt = None
+        if loc and not isinstance(loc, type(None)):
+            v = getattr(loc, 'partner_line_template', None)
+            if isinstance(v, str):
+                pt = v
+        if not pt:
+            pt = getattr(package, "partner_line_template", None)
+        partner_template = pt
         if not isinstance(partner_template, str) or not partner_template:
             partner_template = DEFAULT_PARTNER_TEMPLATE
         active_partners = [p for p in package.partners if p.is_active]
@@ -193,7 +211,15 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
     """
     header, footer = _prepare_template_text(package, for_aiogram)
 
-    partner_template = getattr(package, "partner_line_template", None)
+    loc = getattr(package, 'location', None)
+    pt = None
+    if loc and not isinstance(loc, type(None)):
+        v = getattr(loc, 'partner_line_template', None)
+        if isinstance(v, str):
+            pt = v
+    if not pt:
+        pt = getattr(package, "partner_line_template", None)
+    partner_template = pt
     if not isinstance(partner_template, str) or not partner_template:
         partner_template = DEFAULT_PARTNER_TEMPLATE
     partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
@@ -205,7 +231,15 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
     """Возвращает текст для каждого привязанного поста, разбивая партнёров по лимиту Telegram."""
     post_count = max(1, post_count)
     header, footer = _prepare_template_text(package, for_aiogram)
-    partner_template = getattr(package, "partner_line_template", None)
+    loc = getattr(package, 'location', None)
+    pt = None
+    if loc and not isinstance(loc, type(None)):
+        v = getattr(loc, 'partner_line_template', None)
+        if isinstance(v, str):
+            pt = v
+    if not pt:
+        pt = getattr(package, "partner_line_template", None)
+    partner_template = pt
     if not isinstance(partner_template, str) or not partner_template:
         partner_template = DEFAULT_PARTNER_TEMPLATE
     partner_lines = [format_partner_line(p, partner_template) for p in active_partners]

@@ -51,11 +51,17 @@ async def _notify_auto_post_update(bot, package, results, reason: str):
     msg = "\n".join(lines)
     await notify_log_chat(bot, msg)
 
-    if package.notification_admin_id:
+    admin_id = None
+    if package.location and package.location.notification_admin_id:
+        admin_id = package.location.notification_admin_id
+    elif package.notification_admin_id:
+        admin_id = package.notification_admin_id
+
+    if admin_id:
         try:
-            await bot.send_message(chat_id=package.notification_admin_id, text=msg, parse_mode="HTML")
+            await bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")
         except Exception as e:
-            logger.error(f"Не удалось отправить отчёт автообновления админу {package.notification_admin_id}: {e}")
+            logger.error(f"Не удалось отправить отчёт автообновления админу {admin_id}: {e}")
 
 
 async def check_and_update_partners(bot=None):
@@ -77,15 +83,21 @@ async def check_and_update_partners(bot=None):
                     f"⏰ Планировщик автоматически отключил партнера {partner.username} (срок истёк {partner.end_date})\n"
                     f"Пакет: {format_package_ref(pkg) if pkg else f'ID {partner.package_id}'}"
                 )
-                if pkg and pkg.notification_admin_id:
-                    try:
-                        await bot.send_message(
-                            chat_id=pkg.notification_admin_id,
-                            text=f"⚠️ У партнера <b>{partner.username}</b> в пакете <b>{pkg.name}</b> сегодня закончился срок размещения ({partner.end_date})!",
-                            parse_mode="HTML"
-                        )
-                    except Exception as e:
-                        logger.error(f"Не удалось отправить уведомление админу {pkg.notification_admin_id}: {e}")
+                if pkg:
+                    admin_id = None
+                    if pkg.location and pkg.location.notification_admin_id:
+                        admin_id = pkg.location.notification_admin_id
+                    elif pkg.notification_admin_id:
+                        admin_id = pkg.notification_admin_id
+                    if admin_id:
+                        try:
+                            await bot.send_message(
+                                chat_id=admin_id,
+                                text=f"⚠️ У партнера <b>{partner.username}</b> в пакете <b>{pkg.name}</b> сегодня закончился срок размещения ({partner.end_date})!",
+                                parse_mode="HTML"
+                            )
+                        except Exception as e:
+                            logger.error(f"Не удалось отправить уведомление админу {admin_id}: {e}")
 
         reactivatable = crud.get_reactivatable_partners(db)
         for partner in reactivatable:
@@ -154,15 +166,21 @@ async def notify_expiring_today(bot=None):
             await notify_log_chat(bot, msg)
 
             # Уведомление конкретному админу пакета
-            if pkg and pkg.notification_admin_id:
-                try:
-                    await bot.send_message(
-                        chat_id=pkg.notification_admin_id,
-                        text=msg,
-                        parse_mode="HTML"
-                    )
-                except Exception as e:
-                    logger.error(f"Уведомление админу {pkg.notification_admin_id}: {e}")
+            if pkg:
+                admin_id = None
+                if pkg.location and pkg.location.notification_admin_id:
+                    admin_id = pkg.location.notification_admin_id
+                elif pkg.notification_admin_id:
+                    admin_id = pkg.notification_admin_id
+                if admin_id:
+                    try:
+                        await bot.send_message(
+                            chat_id=admin_id,
+                            text=msg,
+                            parse_mode="HTML"
+                        )
+                    except Exception as e:
+                        logger.error(f"Уведомление админу {admin_id}: {e}")
 
         logger.info(f"⏰ Уведомления об истекающих партнёрах отправлены ({len(pkg_map)} пакетов, {len(partners)} партнёров).")
 
