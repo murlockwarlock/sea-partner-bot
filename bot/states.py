@@ -63,6 +63,10 @@ class BindPost(StatesGroup):
     confirm_media = State()   # есть ли медиа в посте?
 
 
+class BindLocationPost(StatesGroup):
+    enter_link = State()
+
+
 class UnbindPost(StatesGroup):
     choose_location = State()
     choose_package = State()

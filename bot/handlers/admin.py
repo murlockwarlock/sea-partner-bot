@@ -15,7 +15,8 @@ from bot.keyboards.admin_kb import (
 )
 from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
-    DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin
+    DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
+    BindLocationPost,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -41,6 +42,11 @@ def _bind_package_id_button() -> list[list[InlineKeyboardButton]]:
 
 def _location_packages_panel_kb(location_id: int, packages) -> InlineKeyboardMarkup:
     rows = []
+    if packages:
+        rows.append([InlineKeyboardButton(
+            text="🔗 Привязать пост к пакетам",
+            callback_data=f"loc_bind_post:{location_id}",
+        )])
     rows.append([InlineKeyboardButton(
         text="📎 Прикрепить существующий пакет",
         callback_data=f"loc_pkg_attach:{location_id}",
@@ -414,6 +420,58 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}{missing_note}",
         reply_markup=_location_packages_panel_kb(target_location_id, packages)
     )
+
+
+@router.callback_query(F.data.startswith("loc_bind_post:"))
+async def location_bind_post_start(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    loc = crud.get_location(db, loc_id)
+    packages = crud.get_packages(db, loc_id)
+    db.close()
+    if not loc:
+        await callback.answer("Пост не найден.", show_alert=True)
+        return
+    if not packages:
+        await callback.answer("Сначала добавьте пакеты в пост.", show_alert=True)
+        return
+    pkg_ids = [pkg.id for pkg in packages]
+    await state.update_data(location_id=loc_id, package_ids=pkg_ids)
+    await state.set_state(BindLocationPost.enter_link)
+    await callback.message.edit_text(
+        f"🔗 Отправьте ссылку на пост для поста <b>{loc.name}</b> ({len(packages)} пакетов):\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/123</code>",
+        reply_markup=cancel_kb(f"loc_open:{loc_id}")
+    )
+    await callback.answer()
+
+
+@router.message(BindLocationPost.enter_link)
+async def location_bind_post_link(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    result = parse_post_link(message.text)
+    if result:
+        channel_id, msg_id = result
+        await state.update_data(channel_id=channel_id, message_id=msg_id)
+        await message.answer("⏳ Определяю тип поста и привязываю ко всем пакетам поста...")
+        result_text = await _complete_post_bind(message.bot, message.from_user, state)
+        await state.clear()
+        await message.answer(result_text, reply_markup=posts_menu_kb())
+    else:
+        await message.answer(
+            "❌ Не удалось распознать ссылку. Попробуйте ещё раз:\n"
+            "• <code>https://t.me/channel/123</code>\n"
+            "• <code>https://t.me/c/1234567890/123</code>",
+            reply_markup=cancel_kb("menu:posts")
+        )
 
 
 @router.callback_query(F.data.startswith("pkg_panel:"))
