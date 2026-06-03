@@ -135,6 +135,8 @@ def delete_location(db: Session, location_id: int,
                     admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> bool:
     loc = get_location(db, location_id)
     if loc:
+        for pkg in db.query(Package).filter(Package.location_id == location_id).all():
+            pkg.location_id = None
         log(db, admin_id=admin_id, admin_username=admin_username,
             entity_type="location", entity_id=loc.id, entity_name=loc.name, action="delete")
         db.delete(loc)

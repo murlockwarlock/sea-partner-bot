@@ -176,3 +176,28 @@ def test_compose_combined_post_text_keeps_partners_together():
     assert "SECOND HEADER" not in text
     assert "SECOND FOOTER" not in text
     assert text.index("HEADER") < text.index("@first") < text.index("@second") < text.index("FOOTER")
+
+
+def test_format_partner_line_no_username_no_display_name():
+    p = make_partner("", None, date(2026, 1, 1))
+    p.display_name = None
+    line = format_partner_line(p)
+    assert "Без имени" not in line
+    assert "01.2026" in line
+
+
+def test_format_partner_line_display_name_only_no_username():
+    p = make_partner("", None, date(2026, 1, 1))
+    p.display_name = "Ivan Petrov"
+    line = format_partner_line(p)
+    assert "Ivan Petrov" in line
+    assert "01.2026" in line
+
+
+def test_format_partner_line_no_username_with_id():
+    p = make_partner("", 123456789, date(2026, 1, 1))
+    p.display_name = None
+    line = format_partner_line(p)
+    assert "Без имени" not in line
+    assert "123456789" in line
+    assert "01.2026" in line

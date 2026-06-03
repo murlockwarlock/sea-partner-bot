@@ -8,7 +8,7 @@ from database.models import Location, Package, Partner, ChannelPost, MediaAttach
 
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📍 Локации (Города)", callback_data="menu:locations")],
+        [InlineKeyboardButton(text="📍 Посты", callback_data="menu:locations")],
         [InlineKeyboardButton(text="📦 Пакеты", callback_data="menu:packages")],
         [InlineKeyboardButton(text="🗂 Партнёры (Люди в списке)", callback_data="menu:partners")],
         [InlineKeyboardButton(text="📌 Привязка постов из канала", callback_data="menu:posts")],
@@ -36,9 +36,9 @@ def partners_menu_kb() -> InlineKeyboardMarkup:
 
 def locations_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ Добавить локацию", callback_data="location:add")],
-        [InlineKeyboardButton(text="📋 Список локаций", callback_data="location:list")],
-        [InlineKeyboardButton(text="🗑 Удалить локацию", callback_data="location:delete")],
+        [InlineKeyboardButton(text="➕ Добавить пост", callback_data="location:add")],
+        [InlineKeyboardButton(text="📋 Список постов", callback_data="location:list")],
+        [InlineKeyboardButton(text="🗑 Удалить пост", callback_data="location:delete")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
     ])
 
@@ -49,7 +49,7 @@ def packages_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="📋 Список пакетов", callback_data="package:list")],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data="package:edit_template")],
         [InlineKeyboardButton(text="🔔 Назначить админа", callback_data="package:set_admin")],
-        [InlineKeyboardButton(text="↕️ Изменить локацию пакета", callback_data="package:move")],
+        [InlineKeyboardButton(text="↕️ Изменить пост пакета", callback_data="package:move")],
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data="package:delete")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
     ])
@@ -99,7 +99,7 @@ def locations_kb(locations: list[Location], cb_prefix: str,
     buttons = []
     if include_no_location:
         buttons.append([InlineKeyboardButton(
-            text="📦 Без локации", callback_data=f"{cb_prefix}:0"
+            text="📦 Без поста", callback_data=f"{cb_prefix}:0"
         )])
     buttons += [
         [InlineKeyboardButton(

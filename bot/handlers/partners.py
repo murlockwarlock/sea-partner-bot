@@ -88,12 +88,12 @@ async def partner_add_start(callback: CallbackQuery, state: FSMContext):
     db.close()
 
     if not locations:
-        await callback.answer("Сначала создайте локацию!", show_alert=True)
+        await callback.answer("Сначала создайте пост!", show_alert=True)
         return
 
     await state.set_state(AddPartner.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "add_p_loc", back_cb="menu:partners", include_no_location=True)
     )
     await callback.answer()
@@ -107,7 +107,7 @@ async def partner_add_location(callback: CallbackQuery, state: FSMContext):
     db.close()
 
     if not packages:
-        await callback.answer("В этой локации нет пакетов!", show_alert=True)
+        await callback.answer("В этом посту нет пакетов!", show_alert=True)
         return
 
     await state.update_data(location_id=loc_id)
@@ -359,7 +359,7 @@ async def partner_list_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(AddPartner.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "list_p_loc", back_cb="menu:partners", include_no_location=True)
     )
     await callback.answer()
@@ -424,7 +424,7 @@ async def update_date_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(UpdateEndDate.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "upd_loc", back_cb="menu:partners", include_no_location=True)
     )
     await callback.answer()
@@ -541,7 +541,7 @@ async def move_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(MovePartner.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "mv_loc", back_cb="menu:partners", include_no_location=True)
     )
     await callback.answer()
@@ -657,7 +657,7 @@ async def delete_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(DeletePartner.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "del_loc", back_cb="menu:partners", include_no_location=True)
     )
     await callback.answer()
@@ -760,7 +760,7 @@ async def _show_location_picker(callback, state, prefix: str, fsm_state, back_cb
     db.close()
     await state.set_state(fsm_state)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, prefix, back_cb=back_cb, include_no_location=True)
     )
     await callback.answer()

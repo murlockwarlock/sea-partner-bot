@@ -51,12 +51,12 @@ async def media_add_start(callback: CallbackQuery, state: FSMContext):
     db.close()
 
     if not locations:
-        await callback.answer("Сначала создайте локацию!", show_alert=True)
+        await callback.answer("Сначала создайте пост!", show_alert=True)
         return
 
     await state.set_state(AddMedia.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "add_m_loc", back_cb="menu:media")
     )
     await callback.answer()
@@ -70,7 +70,7 @@ async def media_add_location(callback: CallbackQuery, state: FSMContext):
     db.close()
 
     if not packages:
-        await callback.answer("В локации нет пакетов!", show_alert=True)
+        await callback.answer("В посту нет пакетов!", show_alert=True)
         return
 
     await state.update_data(location_id=loc_id)
@@ -201,7 +201,7 @@ async def media_list_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(AddMedia.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "ml_loc", back_cb="menu:media")
     )
     await callback.answer()
@@ -262,7 +262,7 @@ async def media_delete_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(DeleteMedia.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "dm_loc", back_cb="menu:media")
     )
     await callback.answer()

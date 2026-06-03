@@ -19,8 +19,8 @@ router = Router()
 MAIN_MENU_TEXT = (
     "⚙️ <b>Админ-панель</b>\n\n"
     "📖 <b>Как это работает:</b>\n"
-    "1. Создайте <b>Локацию</b> (город)\n"
-    "2. Внутри локации создайте <b>Пакет</b>\n"
+    "1. Создайте <b>Пост</b>\n"
+    "2. К посту привяжите <b>Пакеты</b>\n"
     "3. Добавляйте <b>Партнёров</b> в пакет\n"
     "4. <b>Привяжите пост</b> из вашего канала к пакету\n\n"
     "<i>Оформление поста настраивается внутри пакета. Бот обновляет канал при изменениях пакета или партнёров.</i>\n\n"
@@ -92,7 +92,7 @@ async def menu_locations(callback: CallbackQuery, state: FSMContext):
         return
     db.close()
     await state.clear()
-    await callback.message.edit_text("📍 <b>Управление локациями</b>\n\nВыберите действие:", reply_markup=locations_menu_kb())
+    await callback.message.edit_text("📍 <b>Управление постами</b>\n\nВыберите действие:", reply_markup=locations_menu_kb())
     await callback.answer()
 
 

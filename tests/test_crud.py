@@ -24,12 +24,16 @@ def test_get_locations(db):
     assert len(locs) == 2
 
 
-def test_delete_location_cascades(db, location, package, active_partner):
+def test_delete_location_detach_packages(db, location, package, active_partner):
     db.commit()
+    pkg_id = package.id
     crud.delete_location(db, location.id)
     db.commit()
     assert crud.get_locations(db) == []
-    assert crud.get_partners(db, package.id) == []
+    pkg = crud.get_package(db, pkg_id)
+    assert pkg is not None
+    assert pkg.location_id is None
+    assert crud.get_partners(db, pkg_id) != []
 
 
 # ── Packages ──────────────────────────────────────────────────

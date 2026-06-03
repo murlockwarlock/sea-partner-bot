@@ -69,9 +69,11 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     Форматирует строку партнёра по шаблону.
     Переменные: {username}, {id}, {date}
     Если у партнёра нет telegram_id — строки с {id} удаляются из шаблона.
+    Если нет ни username ни display_name — строки с {username} удаляются.
     """
     raw_username = partner.username or ""
     display_name = (getattr(partner, "display_name", None) or "").strip()
+    has_username = bool(raw_username or display_name)
     if raw_username.startswith("@"):
         username = raw_username
     elif display_name:
@@ -79,7 +81,7 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     elif raw_username:
         username = f"@{raw_username}"
     else:
-        username = display_name or "Без имени"
+        username = ""
     date_str = (partner.start_date.strftime("%d.%m.%Y")
                 if partner.start_date.day != 1
                 else partner.start_date.strftime("%m.%Y"))
@@ -87,13 +89,20 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     if template is None:
         template = DEFAULT_PARTNER_TEMPLATE
 
+    result = template
     if partner.telegram_id:
-        return template.format(username=username, id=partner.telegram_id, date=date_str)
+        result = result.format(username=username, id=partner.telegram_id, date=date_str)
+    else:
+        result = result.replace("ID {id} с ", "с ").replace("{id}", "")
+        result = result.format(username=username, date=date_str)
 
-    # Нет telegram_id — оставляем дату, но убираем сам маркер ID из строки.
-    filtered = template.replace("ID {id} с ", "с ").replace("{id}", "")
-    filtered = "\n".join(re.sub(r"\s+", " ", line).strip() for line in filtered.split("\n"))
-    return filtered.format(username=username, date=date_str)
+    if not has_username:
+        result = re.sub(r"[^\S\n]*\{username\}[^\S\n]*", "", result)
+        result = re.sub(r"[^\S\n]*\n[^\S\n]*", "\n", result)
+
+    lines = [re.sub(r"\s+", " ", line).strip() for line in result.split("\n")]
+    lines = [line for line in lines if line]
+    return "\n".join(lines)
 
 
 def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str]:

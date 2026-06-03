@@ -1,4 +1,4 @@
-"""Хендлеры: локации, пакеты, посты. С предпросмотром, логированием, кнопками назад."""
+"""Хендлеры: посты, пакеты. С предпросмотром, логированием, кнопками назад."""
 
 import html
 import re
@@ -57,7 +57,7 @@ def _location_packages_panel_kb(location_id: int, packages) -> InlineKeyboardMar
         )]
         for pkg in packages
     ]
-    rows.append([InlineKeyboardButton(text="⬅️ Назад к локациям", callback_data="location:list")])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад к постам", callback_data="location:list")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -69,7 +69,7 @@ def _attach_packages_kb(packages: list, target_location_id: int) -> InlineKeyboa
         )]
         for pkg in packages
     ]
-    rows.append([InlineKeyboardButton(text="⬅️ Назад к локации", callback_data=f"loc_open:{target_location_id}")])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад к посту", callback_data=f"loc_open:{target_location_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -137,7 +137,7 @@ async def location_add_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(AddLocation.enter_name)
     await callback.message.edit_text(
-        "📍 Введите название новой локации (города):",
+        "📍 Введите название нового поста:",
         reply_markup=cancel_kb("menu:locations")
     )
     await callback.answer()
@@ -181,9 +181,9 @@ async def _save_location(message: Message, state: FSMContext, user):
                                    admin_id=admin_id, admin_username=admin_username)
         db.commit()
         await state.clear()
-        await notify_log_chat(message.bot, f"📍 [{admin_username or admin_id}] создал локацию {loc.emoji} {loc.name}")
+        await notify_log_chat(message.bot, f"📍 [{admin_username or admin_id}] создал пост {loc.emoji} {loc.name}")
         await message.answer(
-            f"✅ Локация <b>{loc.name}</b> создана.",
+            f"✅ Пост <b>{loc.name}</b> создан.",
             reply_markup=locations_menu_kb()
         )
     except Exception as e:
@@ -201,11 +201,11 @@ async def location_list(callback: CallbackQuery):
         return
     try:
         locations = crud.get_locations(db)
-        lines = ["📍 <b>Локации:</b>\nВыберите локацию, дальше все действия будут внутри неё.\n"]
+        lines = ["📍 <b>Посты:</b>\nВыберите пост, дальше все действия будут внутри него.\n"]
         for loc in locations:
             lines.append(f"{loc.emoji} <b>{loc.name}</b> — {len(loc.packages)} пакет(ов)")
         if not locations:
-            lines.append("Локаций нет.")
+            lines.append("Постов нет.")
         keyboard = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text=f"{loc.emoji} {loc.name}", callback_data=f"loc_open:{loc.id}")]
             for loc in locations
@@ -223,7 +223,7 @@ async def location_open(callback: CallbackQuery, state: FSMContext):
     try:
         loc = crud.get_location(db, loc_id)
         if not loc:
-            await callback.answer("Локация не найдена.", show_alert=True)
+            await callback.answer("Пост не найден.", show_alert=True)
             return
         packages = crud.get_packages(db, loc_id)
         partners_count = sum(len(pkg.partners) for pkg in packages)
@@ -235,7 +235,7 @@ async def location_open(callback: CallbackQuery, state: FSMContext):
             f"📦 Пакетов: <b>{len(packages)}</b>\n"
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{partners_count}</b> всего\n"
             f"📌 Привязанных постов: <b>{posts_count}</b>\n\n"
-            + ("Выберите пакет:" if packages else "В этой локации пока нет пакетов."),
+            + ("Выберите пакет:" if packages else "В этом посте пока нет пакетов."),
             reply_markup=_location_packages_panel_kb(loc_id, packages)
         )
     finally:
@@ -265,7 +265,7 @@ async def location_package_attach_start(callback: CallbackQuery, state: FSMConte
     try:
         loc = crud.get_location(db, loc_id)
         if not loc:
-            await callback.answer("Локация не найдена.", show_alert=True)
+            await callback.answer("Пост не найден.", show_alert=True)
             return
         packages = [
             pkg for pkg in db.query(crud.Package).order_by(crud.Package.location_id, crud.Package.position, crud.Package.name).all()
@@ -277,7 +277,7 @@ async def location_package_attach_start(callback: CallbackQuery, state: FSMConte
         await state.update_data(target_location_id=loc_id)
         await state.set_state(MovePackage.choose_package)
         await callback.message.edit_text(
-            f"📎 Выберите пакет, который нужно прикрепить к локации <b>{loc.name}</b>:",
+            f"📎 Выберите пакет, который нужно прикрепить к посту <b>{loc.name}</b>:",
             reply_markup=_attach_packages_kb(packages, loc_id)
         )
     finally:
@@ -298,7 +298,7 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
         pkg = crud.get_package(db, pkg_id)
         loc = crud.get_location(db, target_location_id) if target_location_id else None
         if not pkg or not loc:
-            await callback.answer("Пакет или локация не найдены.", show_alert=True)
+            await callback.answer("Пакет или пост не найдены.", show_alert=True)
             await state.clear()
             return
         old_location_id = pkg.location_id
@@ -315,12 +315,12 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
         await state.clear()
         await notify_log_chat(
             callback.bot,
-            f"↕️ [{callback.from_user.username or callback.from_user.id}] прикрепил пакет к локации\n"
+            f"↕️ [{callback.from_user.username or callback.from_user.id}] прикрепил пакет к посту\n"
             f"Пакет: {format_package_ref(pkg)}"
         )
         packages = crud.get_packages(db, target_location_id)
         await callback.message.edit_text(
-            f"✅ Пакет <b>{pkg.name}</b> прикреплён к локации <b>{loc.name}</b>.\n\n"
+            f"✅ Пакет <b>{pkg.name}</b> прикреплён к посту <b>{loc.name}</b>.\n\n"
             "Выберите пакет:",
             reply_markup=_location_packages_panel_kb(target_location_id, packages)
         )
@@ -347,7 +347,7 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
         await state.update_data(package_id=pkg_id, location_id=pkg.location_id or 0)
         await callback.message.edit_text(
             f"📦 <b>{format_package_ref(pkg)}</b>\n\n"
-            f"📍 Локация: <b>{pkg.location.name if pkg.location else 'Без локации'}</b>\n"
+            f"📍 Пост: <b>{pkg.location.name if pkg.location else 'Без поста'}</b>\n"
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{len(partners)}</b> всего\n"
             f"📌 Постов: <b>{len(posts)}</b>\n"
             f"🖼 Медиа: <b>{len(pkg.media)}</b>\n"
@@ -369,7 +369,7 @@ async def location_delete_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(DeleteLocation.choose_location)
     await callback.message.edit_text(
-        "⚠️ Выберите локацию для удаления:",
+        "⚠️ Выберите пост для удаления:",
         reply_markup=locations_kb(locations, "del_loc_confirm", back_cb="menu:locations")
     )
     await callback.answer()
@@ -382,7 +382,7 @@ async def location_delete_confirm(callback: CallbackQuery, state: FSMContext):
     try:
         loc = crud.get_location(db, loc_id)
         if not loc:
-            await callback.answer("Локация уже удалена.", show_alert=True)
+            await callback.answer("Пост уже удалён.", show_alert=True)
             return
         packages_count = len(loc.packages)
         partners_count = sum(len(pkg.partners) for pkg in loc.packages)
@@ -391,10 +391,10 @@ async def location_delete_confirm(callback: CallbackQuery, state: FSMContext):
         await state.update_data(location_id=loc_id)
         await state.set_state(DeleteLocation.confirm)
         await callback.message.edit_text(
-            f"⚠️ <b>Удалить локацию {loc.emoji} {loc.name}?</b>\n\n"
-            "Будет удалено из базы:\n"
-            f"• пакетов: <b>{packages_count}</b>\n"
-            f"• партнёров: <b>{partners_count}</b>\n"
+            f"⚠️ <b>Удалить пост {loc.emoji} {loc.name}?</b>\n\n"
+            "Пакеты будут откреплены от этого поста (не удалены).\n"
+            f"• пакетов будет откреплено: <b>{packages_count}</b>\n"
+            f"• партнёров в пакетах: <b>{partners_count}</b>\n"
             f"• привязок постов: <b>{posts_count}</b>\n"
             f"• медиа: <b>{media_count}</b>\n\n"
             "Посты в Telegram не удаляются, но бот перестанет их обновлять.",
@@ -416,9 +416,9 @@ async def location_delete_do(callback: CallbackQuery, state: FSMContext):
         crud.delete_location(db, loc_id, admin_id=admin_id, admin_username=admin_username)
         db.commit()
         await state.clear()
-        await notify_log_chat(callback.bot, f"🗑 [{admin_username or admin_id}] удалил локацию {name}")
+        await notify_log_chat(callback.bot, f"🗑 [{admin_username or admin_id}] удалил пост {name}")
         await callback.message.edit_text(
-            f"✅ Локация <b>{name}</b> удалена.", reply_markup=locations_menu_kb()
+            f"✅ Пост <b>{name}</b> удален.", reply_markup=locations_menu_kb()
         )
     except Exception as e:
         db.rollback()
@@ -442,11 +442,10 @@ async def package_add_start(callback: CallbackQuery, state: FSMContext):
     db.close()
 
     if not locations:
-        # Нет локаций — сразу создаём пакет без локации
         await state.update_data(location_id=None)
         await state.set_state(AddPackage.enter_name)
         await callback.message.edit_text(
-            "📦 Введите название пакета (будет создан без локации):",
+            "📦 Введите название пакета (будет создан без поста):",
             reply_markup=cancel_kb("menu:packages")
         )
         await callback.answer()
@@ -454,7 +453,7 @@ async def package_add_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(AddPackage.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию (или создайте пакет без локации):",
+        "📍 Выберите пост (или создайте пакет без поста):",
         reply_markup=locations_kb(locations, "pkg_loc", back_cb="menu:packages",
                                   include_no_location=True)
     )
@@ -595,23 +594,13 @@ async def package_list(callback: CallbackQuery):
         locations = crud.get_locations(db)
         lines = ["📦 <b>Все пакеты:</b>"]
         for loc in locations:
-            lines.append(f"\n{loc.emoji} <b>{loc.name}</b>")
+            lines.append(f"\n📍 <b>{loc.name}</b>")
             pkgs = crud.get_packages(db, loc.id)
             for pkg in pkgs:
-                active = sum(1 for p in pkg.partners if p.is_active)
-                total = len(pkg.partners)
                 posts = len(pkg.channel_posts)
-                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {active}/{total} активных, {posts} постов)")
+                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {posts} постов)")
             if not pkgs:
                 lines.append("  — пакетов нет")
-        no_loc_pkgs = crud.get_packages_no_location(db)
-        if no_loc_pkgs:
-            lines.append("\n📦 <b>Без локации</b>")
-            for pkg in no_loc_pkgs:
-                active = sum(1 for p in pkg.partners if p.is_active)
-                total = len(pkg.partners)
-                posts = len(pkg.channel_posts)
-                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {active}/{total} активных, {posts} постов)")
     finally:
         db.close()
     await callback.message.edit_text("\n".join(lines), reply_markup=packages_menu_kb())
@@ -632,7 +621,7 @@ async def pkg_edit_template_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(EditTemplate.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "etpl_loc", back_cb="menu:packages",
                                   include_no_location=True)
     )
@@ -857,11 +846,11 @@ async def package_move_start(callback: CallbackQuery, state: FSMContext):
     locations = crud.get_locations(db)
     db.close()
     if not locations:
-        await callback.answer("❌ Сначала создайте локацию!", show_alert=True)
+        await callback.answer("❌ Сначала создайте пост!", show_alert=True)
         return
     await state.set_state(MovePackage.choose_location_from)
     await callback.message.edit_text(
-        "📍 Выберите локацию, из которой хотите переместить пакет:",
+        "📍 Выберите пост, из которого хотите переместить пакет:",
         reply_markup=locations_kb(locations, "mv_pkg_loc", back_cb="menu:packages",
                                   include_no_location=True)
     )
@@ -874,7 +863,7 @@ async def package_move_location_from(callback: CallbackQuery, state: FSMContext)
     packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
     db.close()
     if not packages:
-        await callback.answer("В этой локации нет пакетов.", show_alert=True)
+        await callback.answer("В этом посту нет пакетов.", show_alert=True)
         return
     await state.update_data(loc_from=None if loc_id_raw == 0 else loc_id_raw)
     await state.set_state(MovePackage.choose_package)
@@ -895,7 +884,7 @@ async def package_move_choose_pkg(callback: CallbackQuery, state: FSMContext):
     
     await state.set_state(MovePackage.choose_location_to)
     await callback.message.edit_text(
-        "🎯 Выберите новую локацию (куда переместить):",
+        "🎯 Выберите новый пост (куда переместить):",
         reply_markup=locations_kb(locations, "mv_pkg_to",
                                   back_cb="back:mv_pkg:from_loc",
                                   include_no_location=True)
@@ -928,7 +917,7 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
         )
         db.commit()
         db.refresh(pkg)
-        loc_label = "Без локации"
+        loc_label = "Без поста"
         if loc_to:
             loc = crud.get_location(db, loc_to)
             if loc:
@@ -961,7 +950,7 @@ async def package_delete_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(DeletePackage.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "del_pkg_loc", back_cb="menu:packages",
                                   include_no_location=True)
     )
@@ -1162,7 +1151,7 @@ async def post_bind_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(BindPost.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию пакета:",
+        "📍 Выберите пост пакета:",
         reply_markup=locations_kb(locations, "bind_loc", back_cb="menu:posts",
                                   include_no_location=True)
     )
@@ -1178,7 +1167,7 @@ async def post_bind_by_id_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(BindPost.enter_package_id)
     await callback.message.edit_text(
-        "🔢 Введите ID пакетов из PostgreSQL для выбранной локации.\n"
+        "🔢 Введите ID пакетов из PostgreSQL для выбранного поста.\n"
         "Можно несколько через запятую: <code>22, 7, 1</code>",
         reply_markup=cancel_kb("back:bind:package")
     )
@@ -1499,7 +1488,7 @@ async def back_add_location(callback: CallbackQuery, state: FSMContext):
     step = callback.data.split(":")[2]
     if step == "name":
         await state.set_state(AddLocation.enter_name)
-        await callback.message.edit_text("📍 Введите название новой локации (города):", reply_markup=cancel_kb("menu:locations"))
+        await callback.message.edit_text("📍 Введите название нового поста:", reply_markup=cancel_kb("menu:locations"))
     await callback.answer()
 
 
@@ -1510,7 +1499,7 @@ async def back_pkg_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(AddPackage.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "pkg_loc", back_cb="menu:packages", include_no_location=True)
     )
     await callback.answer()
@@ -1555,7 +1544,7 @@ async def back_etpl_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(EditTemplate.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "etpl_loc", back_cb="menu:packages", include_no_location=True)
     )
     await callback.answer()
@@ -1604,7 +1593,7 @@ async def back_del_pkg_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(DeletePackage.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию пакета для удаления:",
+        "📍 Выберите пост пакета для удаления:",
         reply_markup=locations_kb(locations, "del_pkg_loc", back_cb="menu:packages", include_no_location=True)
     )
     await callback.answer()
@@ -1617,7 +1606,7 @@ async def back_mv_pkg_from_loc(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(MovePackage.choose_location_from)
     await callback.message.edit_text(
-        "📍 Выберите локацию (откуда переместить):",
+        "📍 Выберите пост (откуда переместить):",
         reply_markup=locations_kb(locations, "mv_pkg_loc", back_cb="package:move", include_no_location=True)
     )
     await callback.answer()
@@ -1630,7 +1619,7 @@ async def back_bind_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(BindPost.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "bind_loc", back_cb="menu:posts", include_no_location=True)
     )
     await callback.answer()
@@ -1661,7 +1650,7 @@ async def back_prev_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(BindPost.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "prev_loc", back_cb="menu:posts", include_no_location=True)
     )
     await callback.answer()
@@ -1674,7 +1663,7 @@ async def back_set_adm_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(SetPackageAdmin.choose_location)
     await callback.message.edit_text(
-        "Выберите локацию пакета:",
+        "Выберите пост пакета:",
         reply_markup=locations_kb(locations, "set_adm_loc", back_cb="menu:packages", include_no_location=True)
     )
     await callback.answer()
@@ -1723,7 +1712,7 @@ async def post_preview_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(BindPost.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "prev_loc", back_cb="menu:posts", include_no_location=True)
     )
     await callback.answer()
@@ -1777,7 +1766,7 @@ async def post_unbind_start(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(UnbindPost.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "unbind_loc", back_cb="menu:posts")
     )
     await callback.answer()
@@ -1900,7 +1889,7 @@ async def sync_pg_handler(callback: CallbackQuery):
         text = f"❌ Ошибка синхронизации: {res['error']}"
     else:
         text = f"✅ Синхронизация завершена!\nДобавлено: {res.get('added', 0)} | Обновлено: {res.get('updated', 0)}"
-        await notify_log_chat(callback.bot, f"🔄 [{callback.from_user.username or callback.from_user.id}] запустил синк с БД. Добавлено: {res.get('added', 0)}, обновлено: {res.get('updated', 0)}, постов: {res.get('posts_added', 0)}, локаций: {res.get('locations_fixed', 0)}")
+        await notify_log_chat(callback.bot, f"🔄 [{callback.from_user.username or callback.from_user.id}] запустил синк с БД. Добавлено: {res.get('added', 0)}, обновлено: {res.get('updated', 0)}, постов: {res.get('posts_added', 0)}, постов назначено: {res.get('locations_fixed', 0)}")
         
     await callback.message.edit_text(text, reply_markup=main_menu_kb())
 
@@ -1971,10 +1960,10 @@ async def package_set_admin_start(callback: CallbackQuery, state: FSMContext):
     try:
         locations = crud.get_locations(db)
         if not locations:
-            await callback.message.edit_text("Сначала добавьте локацию.", reply_markup=cancel_kb("menu:packages"))
+            await callback.message.edit_text("Сначала добавьте пост.", reply_markup=cancel_kb("menu:packages"))
             return
         await state.set_state(SetPackageAdmin.choose_location)
-        await callback.message.edit_text("Выберите локацию пакета:", reply_markup=locations_kb(locations, "set_adm_loc", back_cb="menu:packages", include_no_location=True))
+        await callback.message.edit_text("Выберите пост пакета:", reply_markup=locations_kb(locations, "set_adm_loc", back_cb="menu:packages", include_no_location=True))
     finally:
         db.close()
     await callback.answer()
@@ -1986,7 +1975,7 @@ async def package_set_admin_location(callback: CallbackQuery, state: FSMContext)
     try:
         packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
         if not packages:
-            await callback.answer("В этой локации нет пакетов.", show_alert=True)
+            await callback.answer("В этом посту нет пакетов.", show_alert=True)
             return
         await state.update_data(location_id=loc_id)
         await state.set_state(SetPackageAdmin.choose_package)

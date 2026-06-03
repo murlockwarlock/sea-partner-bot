@@ -191,7 +191,7 @@ async def scheduled_pg_sync(bot=None):
             msg = (f"🔄 Авто-синхронизация PG завершена.\n"
                    f"Новых партнёров: {res.get('added', 0)}, "
                    f"постов: {res.get('posts_added', 0)}, "
-                   f"локаций назначено: {res.get('locations_fixed', 0)}")
+                    f"постов назначено: {res.get('locations_fixed', 0)}")
             logger.info(msg)
             if bot and (res.get("added", 0) or res.get("updated", 0) or res.get("posts_added", 0)):
                 await notify_log_chat(bot, msg)
@@ -215,6 +215,30 @@ async def scheduled_pg_sync(bot=None):
         db.close()
 
 
+async def auto_refresh_all_posts(bot=None):
+    """Автообновление всех постов каждые 6 часов."""
+    logger.info("⏰ Автообновление всех постов...")
+    db = SessionLocal()
+    try:
+        packages = crud.get_all_packages_with_posts(db)
+        total_ok, total_fail = 0, 0
+        for pkg in packages:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            results = await update_package_posts_detailed(pkg, channel_posts)
+            ok = sum(1 for r in results if r.ok)
+            fail = len(results) - ok
+            total_ok += ok
+            total_fail += fail
+            if fail and bot:
+                await _notify_auto_post_update(bot, pkg, results, "автообновление постов")
+        logger.info(f"⏰ Автообновление постов завершено: {total_ok} успешно, {total_fail} ошибок.")
+    except Exception as e:
+        logger.error(f"Ошибка auto_refresh_all_posts: {e}")
+    finally:
+        db.close()
+
+
 def start_scheduler(bot):
     scheduler.add_job(
         check_and_update_partners,
@@ -233,12 +257,19 @@ def start_scheduler(bot):
     scheduler.add_job(
         scheduled_pg_sync,
         args=[bot],
-        trigger=CronTrigger(hour=3, minute=0),
-        id="pg_sync_daily",
+        trigger=IntervalTrigger(hours=6),
+        id="pg_sync_6h",
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        auto_refresh_all_posts,
+        args=[bot],
+        trigger=IntervalTrigger(hours=6),
+        id="auto_refresh_posts_6h",
         replace_existing=True,
     )
     scheduler.start()
-    logger.info("✅ Планировщик запущен (каждый час + уведомления 09:00 + PG синк 03:00).")
+    logger.info("✅ Планировщик запущен (каждый час + уведомления 09:00 + PG синк каждые 6ч + автообновление постов каждые 6ч).")
 
 
 def stop_scheduler():

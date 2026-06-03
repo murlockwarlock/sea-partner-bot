@@ -125,7 +125,7 @@ async def history_package_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(ViewHistory.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "hist_loc", back_cb="menu:history")
     )
     await callback.answer()
@@ -245,7 +245,7 @@ async def post_info_start(callback: CallbackQuery, state: FSMContext):
 
     await state.set_state(ViewHistory.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "info_loc", back_cb="menu:posts")
     )
     await callback.answer()
@@ -318,7 +318,7 @@ async def back_info_location(callback: CallbackQuery, state: FSMContext):
     db.close()
     await state.set_state(ViewHistory.choose_location)
     await callback.message.edit_text(
-        "📍 Выберите локацию:",
+        "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "info_loc", back_cb="menu:posts")
     )
     await callback.answer()

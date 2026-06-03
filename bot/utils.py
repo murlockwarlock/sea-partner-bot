@@ -148,7 +148,7 @@ def format_package_ref(package) -> str:
         loc_emoji = html.escape(getattr(location, "emoji", "") or "")
         loc_part = f"{loc_emoji} {loc_name}".strip()
     else:
-        loc_part = "Без локации"
+        loc_part = "Без поста"
     pkg_part = f"{pkg_emoji} {pkg_name}".strip()
     id_part = f" (ID {pkg_id})" if pkg_id is not None else ""
     return f"{loc_part} / {pkg_part}{id_part}"
