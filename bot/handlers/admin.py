@@ -256,6 +256,360 @@ async def location_open(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("card_pkgs:"))
+async def card_packages(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b> — Пакеты\n\n"
+            + ("\n".join(f"• {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id})" for pkg in packages) if packages else "Пока нет пакетов."),
+            reply_markup=_location_packages_panel_kb(loc_id, packages)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("card_posts:"))
+async def card_posts(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        all_posts = []
+        for pkg in packages:
+            all_posts.extend(crud.get_channel_posts(db, pkg.id))
+        unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b> — Посты канала\n\n"
+            + (f"Привязано постов: {len(unique_posts)}" if unique_posts else "Пока нет привязанных постов."),
+            reply_markup=location_card_posts_kb(loc_id, unique_posts)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_view:"))
+async def card_post_view(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    post_id = int(parts[2])
+    db = SessionLocal()
+    try:
+        post = db.query(crud.ChannelPost).get(post_id)
+        if not post:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        await callback.message.edit_text(
+            f"📌 <b>{post.channel_id}</b> / <b>{post.message_id}</b>\n"
+            f"🖼 Медиа: {'да' if post.has_media else 'нет'}\n\n"
+            f"🔗 https://t.me/{str(post.channel_id).lstrip('-')}/{post.message_id}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="❌ Отвязать", callback_data=f"cp_unbind:{loc_id}:{post_id}")],
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_posts:{loc_id}")],
+            ])
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_unbind:"))
+async def card_post_unbind(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    post_id = int(parts[2])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        post = db.query(crud.ChannelPost).get(post_id)
+        if not post:
+            await callback.answer("Пост уже отвязан.", show_alert=True)
+            return
+        pkg = crud.get_package(db, post.package_id)
+        crud.remove_channel_post(db, post_id, admin_id=callback.from_user.id,
+                                admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None)
+        db.commit()
+        if pkg:
+            await update_package_posts(pkg)
+        await callback.answer("✅ Пост отвязан.", show_alert=False)
+        packages = crud.get_packages(db, loc_id)
+        all_posts = []
+        for p in packages:
+            all_posts.extend(crud.get_channel_posts(db, p.id))
+        unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
+        loc = crud.get_location(db, loc_id)
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b> — Посты канала\n\n"
+            + (f"Привязано постов: {len(unique_posts)}" if unique_posts else "Пока нет привязанных постов."),
+            reply_markup=location_card_posts_kb(loc_id, unique_posts)
+        )
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data.startswith("card_partners:"))
+async def card_partners(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        lines = []
+        for pkg in packages:
+            partners = crud.get_partners(db, pkg.id)
+            active = sum(1 for p in partners if p.is_active)
+            lines.append(f"• {pkg.emoji} {pkg.name}: {active}/{len(partners)}")
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b> — Партнёры\n\n"
+            + ("\n".join(lines) if lines else "Нет пакетов."),
+            reply_markup=location_card_partners_kb(loc_id)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_all:"))
+async def card_partners_all(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        packages = crud.get_packages(db, loc_id)
+        lines = [f"📍 <b>{loc.emoji} {loc.name}</b> — Все партнёры\n"]
+        for pkg in packages:
+            partners = crud.get_partners(db, pkg.id)
+            if not partners:
+                continue
+            lines.append(f"\n<b>{pkg.emoji} {pkg.name}</b>:")
+            for i, p in enumerate(partners, 1):
+                status = "✅" if p.is_active else "❌"
+                days = ""
+                if p.end_date:
+                    delta = (p.end_date - datetime.utcnow().date()).days
+                    days = f" ({delta}д)" if delta > 0 else " (истёк)"
+                lines.append(f"  {i}. {status} @{p.username}{days}")
+        await callback.message.edit_text(
+            "\n".join(lines) if len(lines) > 1 else "Нет партнёров.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")]
+            ])
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_move:"))
+async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        packages = crud.get_packages(db, loc_id)
+        all_partners = []
+        for pkg in packages:
+            for p in crud.get_partners(db, pkg.id):
+                all_partners.append((p, pkg))
+        if not all_partners:
+            await callback.answer("Нет партнёров.", show_alert=True)
+            return
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"{'✅' if p.is_active else '❌'} @{p.username} ({pkg.name})",
+                callback_data=f"cpm:{loc_id}:{p.id}"
+            )]
+            for p, pkg in all_partners
+        ]
+        buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+        await callback.message.edit_text(
+            "↕️ Выберите партнёра для перемещения:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpm:"))
+async def card_partner_move_ask(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    partner_id = int(parts[2])
+    db = SessionLocal()
+    try:
+        partner = crud.get_partner(db, partner_id)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id)
+        await state.set_state(MovePartner.enter_position)
+        await callback.message.edit_text(
+            f"↕️ <b>Перемещение</b> @{partner.username}\n\nВведите новую позицию (0 = первый):",
+            reply_markup=cancel_kb(f"card_partners:{loc_id}")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_date:"))
+async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        packages = crud.get_packages(db, loc_id)
+        all_partners = []
+        for pkg in packages:
+            for p in crud.get_partners(db, pkg.id):
+                all_partners.append((p, pkg))
+        if not all_partners:
+            await callback.answer("Нет партнёров.", show_alert=True)
+            return
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"{'✅' if p.is_active else '❌'} @{p.username} (до {p.end_date.strftime('%d.%m.%Y') if p.end_date else '?'})",
+                callback_data=f"cpd:{loc_id}:{p.id}"
+            )]
+            for p, pkg in all_partners
+        ]
+        buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+        await callback.message.edit_text(
+            "📅 Выберите партнёра для изменения даты:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cpd:"))
+async def card_partner_date_ask(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    partner_id = int(parts[2])
+    db = SessionLocal()
+    try:
+        partner = crud.get_partner(db, partner_id)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id)
+        await state.set_state(UpdateEndDate.enter_new_date)
+        await callback.message.edit_text(
+            f"📅 <b>{partner.username}</b> — текущая дата: {partner.end_date.strftime('%d.%m.%Y') if partner.end_date else 'нет'}\n\n"
+            "Введите новую дату (ДД.ММ.ГГГГ):",
+            reply_markup=cancel_kb(f"card_partners:{loc_id}")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("card_template:"))
+async def card_template(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        await state.update_data(location_id=loc_id)
+        await state.set_state(EditTemplate.choose_part)
+        await callback.message.edit_text(
+            f"✏️ <b>{loc.emoji} {loc.name}</b> — Оформление поста\n\nЧто редактировать?",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="📝 Шапка поста", callback_data="tpl:header")],
+                [InlineKeyboardButton(text="📝 Подвал поста", callback_data="tpl:footer")],
+                [InlineKeyboardButton(text="🧩 Формат партнёра", callback_data="tpl:partner_template")],
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
+            ])
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("card_admin:"))
+async def card_admin(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        await state.update_data(location_id=loc_id)
+        await state.set_state(SetPackageAdmin.enter_admin_id)
+        current = f"<code>{loc.notification_admin_id}</code>" if loc.notification_admin_id else "не назначен"
+        await callback.message.edit_text(
+            f"🔔 <b>{loc.emoji} {loc.name}</b>\n\n"
+            f"Текущий админ: {current}\n\n"
+            "Отправьте Telegram ID нового админа:",
+            reply_markup=cancel_kb(f"loc_open:{loc_id}")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.message(SetPackageAdmin.enter_admin_id)
+async def card_admin_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    data = await state.get_data()
+    loc_id = data.get("location_id")
+    admin_id_to_set = int(message.text.strip()) if message.text.strip().isdigit() else None
+    if not admin_id_to_set:
+        await message.answer("❌ Введите число:", reply_markup=cancel_kb(f"loc_open:{loc_id}"))
+        db.close()
+        return
+    loc = crud.get_location(db, loc_id)
+    if not loc:
+        db.close()
+        await message.answer("❌ Пост не найден.", reply_markup=main_menu_kb())
+        return
+    loc.notification_admin_id = admin_id_to_set
+    db.commit()
+    await state.clear()
+    await message.answer(
+        f"✅ Админ уведомлений для <b>{loc.name}</b>: <code>{admin_id_to_set}</code>",
+        reply_markup=cancel_kb(f"loc_open:{loc_id}")
+    )
+    db.close()
+
+
+@router.callback_query(F.data.startswith("card_delete:"))
+async def card_delete(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    await state.set_state(DeleteLocation.confirm)
+    await state.update_data(location_id=loc_id)
+    await callback.message.edit_text(
+        "⚠️ Удалить пост со всеми пакетами?",
+        reply_markup=confirm_kb(f"del_loc_do:{loc_id}", f"loc_open:{loc_id}")
+    )
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("loc_unbind_pkg:"))
 async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
     parts = callback.data.split(":")
