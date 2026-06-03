@@ -339,14 +339,23 @@ async def card_post_unbind(callback: CallbackQuery, state: FSMContext):
         if not post:
             await callback.answer("Пост уже отвязан.", show_alert=True)
             return
-        pkg = crud.get_package(db, post.package_id)
-        crud.remove_channel_post(db, post_id, admin_id=callback.from_user.id,
-                                admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None)
-        db.commit()
-        if pkg:
-            await update_package_posts(pkg)
-        await callback.answer("✅ Пост отвязан.", show_alert=False)
+        channel_id = post.channel_id
+        message_id = post.message_id
         packages = crud.get_packages(db, loc_id)
+        unbound = 0
+        for pkg in packages:
+            cp = crud.get_channel_posts_by_msg(db, channel_id, message_id)
+            for p in cp:
+                if p.package_id == pkg.id:
+                    crud.remove_channel_post(db, p.id, admin_id=callback.from_user.id,
+                                            admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None)
+                    unbound += 1
+        db.commit()
+        for pkg in packages:
+            remaining = crud.get_channel_posts(db, pkg.id)
+            if remaining:
+                await update_package_posts(pkg, remaining)
+        await callback.answer(f"✅ Пост отвязан из {unbound} пакетов.", show_alert=False)
         all_posts = []
         for p in packages:
             all_posts.extend(crud.get_channel_posts(db, p.id))
@@ -596,6 +605,81 @@ async def card_admin_save(message: Message, state: FSMContext):
         reply_markup=cancel_kb(f"loc_open:{loc_id}")
     )
     db.close()
+
+
+@router.callback_query(F.data.startswith("card_preview:"))
+async def card_preview(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        if not packages:
+            await callback.answer("Нет пакетов.", show_alert=True)
+            return
+        all_partners = []
+        for pkg in packages:
+            all_partners.extend([p for p in pkg.partners if p.is_active])
+
+        class LocObj:
+            header_text = loc.header_text or ""
+            footer_text = loc.footer_text or ""
+            partner_line_template = loc.partner_line_template
+            name = loc.name
+            location = loc
+            partners = all_partners
+
+        preview = build_post_text(LocObj(), all_partners, for_aiogram=True)
+        await callback.message.edit_text(
+            f"🔍 <b>Предпросмотр ({len(preview)} симв.):</b>\n\n{preview or 'Пост пуст.'}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")]
+            ])
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("card_info:"))
+async def card_info(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        all_posts = []
+        total_partners = 0
+        active_partners = 0
+        for pkg in packages:
+            all_posts.extend(crud.get_channel_posts(db, pkg.id))
+            total_partners += len(pkg.partners)
+            active_partners += sum(1 for p in pkg.partners if p.is_active)
+        unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
+        admin = f"<code>{loc.notification_admin_id}</code>" if loc.notification_admin_id else "не назначен"
+        header = loc.header_text[:80] + "..." if loc.header_text and len(loc.header_text) > 80 else (loc.header_text or "пусто")
+        footer = loc.footer_text[:80] + "..." if loc.footer_text and len(loc.footer_text) > 80 else (loc.footer_text or "пусто")
+        await callback.message.edit_text(
+            f"ℹ️ <b>{loc.emoji} {loc.name}</b>\n\n"
+            f"📦 Пакетов: <b>{len(packages)}</b>\n"
+            f"👥 Партнёров: <b>{active_partners}</b> активных / <b>{total_partners}</b> всего\n"
+            f"📌 Постов канала: <b>{len(unique_posts)}</b>\n"
+            f"🔔 Админ: {admin}\n\n"
+            f"📝 Шапка: <i>{header}</i>\n"
+            f"📝 Подвал: <i>{footer}</i>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")]
+            ])
+        )
+    finally:
+        db.close()
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("card_delete:"))
@@ -1268,39 +1352,57 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
     html_text = message.html_text
     await state.update_data(new_text=html_text)
 
-    # Показываем предпросмотр
     data = await state.get_data()
-    pkg_id = data["package_id"]
+    loc_id = data.get("location_id")
+    pkg_id = data.get("package_id")
     part = data["part"]
 
     db = SessionLocal()
     try:
-        package = crud.get_package(db, pkg_id)
-        db.refresh(package)
-        # Строим временный текст с новым значением
-        html_text = message.html_text
-        temp_header = html_text if part == "header" else package.header_text
-        temp_footer = html_text if part == "footer" else package.footer_text
-        temp_partner_template = message.text if part == "partner_template" else package.partner_line_template
+        if loc_id:
+            loc = crud.get_location(db, loc_id)
+            temp_header = html_text if part == "header" else (loc.header_text or "")
+            temp_footer = html_text if part == "footer" else (loc.footer_text or "")
+            temp_partner = message.text if part == "partner_template" else (loc.partner_line_template or "")
 
-        class TempPkg:
-            header_text = temp_header
-            footer_text = temp_footer
-            partner_line_template = temp_partner_template
-            name = package.name
-            partners = [p for p in package.partners if p.is_active]
+            class TempObj:
+                header_text = temp_header
+                footer_text = temp_footer
+                partner_line_template = temp_partner
+                name = loc.name
+                location = loc
+                partners = []
+                for pkg in loc.packages:
+                    partners.extend([p for p in pkg.partners if p.is_active])
 
-        preview_text = build_post_text(TempPkg(), TempPkg.partners, for_aiogram=True)
+            preview_text = build_post_text(TempObj(), TempObj.partners, for_aiogram=True)
+        else:
+            package = crud.get_package(db, pkg_id)
+            db.refresh(package)
+            temp_header = html_text if part == "header" else package.header_text
+            temp_footer = html_text if part == "footer" else package.footer_text
+            temp_partner = message.text if part == "partner_template" else package.partner_line_template
+
+            class TempPkg:
+                header_text = temp_header
+                footer_text = temp_footer
+                partner_line_template = temp_partner
+                name = package.name
+                location = package.location
+                partners = [p for p in package.partners if p.is_active]
+
+            preview_text = build_post_text(TempPkg(), TempPkg.partners, for_aiogram=True)
     finally:
         db.close()
 
     await state.set_state(EditTemplate.confirm_apply)
-    await message.answer(f"🔍 <b>Предпросмотр поста ({len(preview_text)} симв.):</b>")
+    back_id = loc_id or pkg_id
+    await message.answer(f"🔍 <b>Предпросмотр ({len(preview_text)} симв.):</b>")
     await message.answer(
         preview_text or "Пост пуст.",
         reply_markup=preview_confirm_kb(
-            apply_data=f"tpl_apply:{pkg_id}",
-            edit_again_data=f"tpl_edit_again:{pkg_id}"
+            apply_data=f"tpl_apply:{back_id}",
+            edit_again_data=f"tpl_edit_again:{back_id}"
         )
     )
 
@@ -1363,22 +1465,15 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
 async def pkg_edit_template_again(callback: CallbackQuery, state: FSMContext):
     data = await state.get_data()
     part = data.get("part", "header")
+    loc_id = data.get("location_id")
     pkg_id = data.get("package_id")
     label = {"header": "шапку поста", "footer": "подвал поста",
              "partner_template": "формат партнёра в посте"}.get(part, part)
-    context = ""
-    if pkg_id:
-        db = SessionLocal()
-        try:
-            package = crud.get_package(db, pkg_id)
-            posts = crud.get_channel_posts(db, pkg_id)
-            context = "\n\n" + _package_posts_context(package, posts)
-        finally:
-            db.close()
     await state.set_state(EditTemplate.enter_text)
+    back = f"loc_open:{loc_id}" if loc_id else "menu:packages"
     await callback.message.edit_text(
-        f"📝 Введите новый текст для <b>{label}</b> (попробуйте снова):{context}",
-        reply_markup=cancel_kb("menu:packages")
+        f"📝 Введите новый текст для <b>{label}</b> (попробуйте снова):",
+        reply_markup=cancel_kb(back)
     )
     await callback.answer()
 
@@ -1978,25 +2073,9 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
                 for package_id in package_ids:
                     pkg = crud.get_package(db2, package_id)
                     pkg_label = format_package_ref(pkg) if pkg else f"ID {package_id}"
-                    existing_partners_count = len(crud.get_partners(db2, package_id))
-                    if pkg and pkg.source_pg_id:
-                        result = {'added': [], 'skipped': [], 'parsed': 0, 'skipped_pg_package': True}
-                        import_summaries.append(
-                            f"• {pkg_label}: автоимпорт отключён для PostgreSQL-пакетов"
-                        )
-                    elif existing_partners_count:
-                        result = {'added': [], 'skipped': [], 'parsed': 0, 'skipped_existing_package': True}
-                        import_summaries.append(
-                            f"• {pkg_label}: автоимпорт пропущен, в пакете уже есть партнёры ({existing_partners_count})"
-                        )
-                    else:
-                        result = crud.import_partners_from_post_text(
-                            db2, package_id, post_info["text"],
-                            admin_id=admin_id, admin_username=admin_username
-                        )
-                        import_summaries.append(
-                            f"• {pkg_label}: найдено {result['parsed']}, добавлено {len(result['added'])}, уже были {len(result['skipped'])}"
-                        )
+                    import_summaries.append(
+                        f"• {pkg_label}: привязан"
+                    )
                 db2.commit()
             finally:
                 db2.close()

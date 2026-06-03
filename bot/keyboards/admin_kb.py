@@ -103,6 +103,8 @@ def location_card_kb(loc_id: int, packages_count: int, posts_count: int,
             callback_data=f"card_partners:{loc_id}"
         )],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"card_template:{loc_id}")],
+        [InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"card_preview:{loc_id}")],
+        [InlineKeyboardButton(text="ℹ️ Информация", callback_data=f"card_info:{loc_id}")],
         [InlineKeyboardButton(text="🔔 Назначить админа", callback_data=f"card_admin:{loc_id}")],
         [InlineKeyboardButton(text="🗑 Удалить пост", callback_data=f"card_delete:{loc_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к постам", callback_data="location:list")],

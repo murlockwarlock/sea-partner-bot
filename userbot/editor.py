@@ -71,12 +71,10 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     Если у партнёра нет telegram_id — строки с {id} удаляются из шаблона.
     Если нет ни username ни display_name — строки с {username} удаляются.
     """
-    raw_username = partner.username or ""
+    raw_username = (partner.username or "").lstrip("@")
     display_name = (getattr(partner, "display_name", None) or "").strip()
     has_username = bool(raw_username or display_name)
-    if raw_username.startswith("@"):
-        username = raw_username
-    elif display_name:
+    if display_name and (not raw_username or raw_username.isdigit()):
         username = display_name
     elif raw_username:
         username = f"@{raw_username}"
