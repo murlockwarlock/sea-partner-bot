@@ -9,10 +9,6 @@ from database.models import Location, Package, Partner, ChannelPost, MediaAttach
 def main_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📍 Посты", callback_data="menu:locations")],
-        [InlineKeyboardButton(text="📦 Пакеты", callback_data="menu:packages")],
-        [InlineKeyboardButton(text="🗂 Партнёры (Люди в списке)", callback_data="menu:partners")],
-        [InlineKeyboardButton(text="📌 Привязка постов из канала", callback_data="menu:posts")],
-
         [InlineKeyboardButton(text="👮‍♂️ Администраторы", callback_data="menu:admins")],
         [InlineKeyboardButton(text="🔐 Аккаунты (Userbot)", callback_data="menu:accounts")],
         [InlineKeyboardButton(text="📜 История изменений", callback_data="menu:history")],
@@ -91,7 +87,49 @@ def history_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
-# ── Универсальные ─────────────────────────────────────────────
+# ── Карточка поста (локации) ───────────────────────────────────
+
+def location_card_kb(loc_id: int, packages_count: int, posts_count: int,
+                     partners_active: int, partners_total: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text=f"📦 Пакеты ({packages_count})", callback_data=f"card_pkgs:{loc_id}"
+        )],
+        [InlineKeyboardButton(
+            text=f"📌 Посты канала ({posts_count})", callback_data=f"card_posts:{loc_id}"
+        )],
+        [InlineKeyboardButton(
+            text=f"👥 Партнёры ({partners_active}/{partners_total})",
+            callback_data=f"card_partners:{loc_id}"
+        )],
+        [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"card_template:{loc_id}")],
+        [InlineKeyboardButton(text="🔔 Назначить админа", callback_data=f"card_admin:{loc_id}")],
+        [InlineKeyboardButton(text="🗑 Удалить пост", callback_data=f"card_delete:{loc_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад к постам", callback_data="location:list")],
+    ])
+
+
+def location_card_partners_kb(loc_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📋 Все партнёры по пакетам", callback_data=f"cp_all:{loc_id}")],
+        [InlineKeyboardButton(text="↕️ Переместить партнёра", callback_data=f"cp_move:{loc_id}")],
+        [InlineKeyboardButton(text="✏️ Обновить дату окончания", callback_data=f"cp_date:{loc_id}")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
+    ])
+
+
+def location_card_posts_kb(loc_id: int, posts: list) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(
+            text=f"{'🖼' if cp.has_media else '📝'} {cp.channel_id}/{cp.message_id}",
+            callback_data=f"cp_view:{loc_id}:{cp.id}"
+        )]
+        for cp in posts
+    ]
+    buttons.append([InlineKeyboardButton(text="🔗 Привязать пост", callback_data=f"loc_bind_post:{loc_id}")])
+    buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
 
 def locations_kb(locations: list[Location], cb_prefix: str,
                  back_cb: str = "menu:main",
