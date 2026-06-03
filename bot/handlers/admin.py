@@ -592,18 +592,25 @@ async def package_list(callback: CallbackQuery):
         return
     try:
         locations = crud.get_locations(db)
-        lines = ["📦 <b>Все пакеты:</b>"]
+        rows = []
+        lines = ["📦 <b>Все пакеты:</b>\nНажмите на пакет чтобы открыть:"]
         for loc in locations:
             lines.append(f"\n📍 <b>{loc.name}</b>")
             pkgs = crud.get_packages(db, loc.id)
             for pkg in pkgs:
                 posts = len(pkg.channel_posts)
-                lines.append(f"  • {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id}, {posts} постов)")
+                lines.append(f"  • {pkg.emoji} {pkg.name} ({posts} постов)")
+                rows.append([InlineKeyboardButton(
+                    text=f"{pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id})",
+                    callback_data=f"pkg_panel:{pkg.id}",
+                )])
             if not pkgs:
                 lines.append("  — пакетов нет")
+        rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
+        keyboard = InlineKeyboardMarkup(inline_keyboard=rows)
     finally:
         db.close()
-    await callback.message.edit_text("\n".join(lines), reply_markup=packages_menu_kb())
+    await callback.message.edit_text("\n".join(lines), reply_markup=keyboard)
     await callback.answer()
 
 

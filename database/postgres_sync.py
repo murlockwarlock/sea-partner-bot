@@ -124,6 +124,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
         for opkg in old_packages:
             if opkg.id in existing_pkgs_by_source_id:
                 pkgs_map[opkg.id] = existing_pkgs_by_source_id[opkg.id]
+                pkg = db_sqlite.query(Package).filter(Package.id == existing_pkgs_by_source_id[opkg.id]).first()
+                if pkg and opkg.name and pkg.name != opkg.name:
+                    pkg.name = opkg.name
             elif opkg.name in existing_pkgs:
                 pkgs_map[opkg.id] = existing_pkgs[opkg.name]
                 pkg = db_sqlite.query(Package).filter(Package.id == existing_pkgs[opkg.name]).first()
