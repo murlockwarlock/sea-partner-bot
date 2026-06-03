@@ -1400,14 +1400,23 @@ async def post_bind_location(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     packages = crud.get_packages_no_location(db) if loc_id_raw == 0 else crud.get_packages(db, loc_id_raw)
     db.close()
-    await state.update_data(location_id=loc_id_raw)
-    await state.set_state(BindPost.choose_package)
+    if not packages:
+        await callback.answer("В этом посте нет пакетов. Сначала добавьте пакеты.", show_alert=True)
+        return
+    pkg_ids = [pkg.id for pkg in packages]
+    loc_name = "Без поста" if loc_id_raw == 0 else None
+    if loc_id_raw != 0:
+        db2 = SessionLocal()
+        loc = crud.get_location(db2, loc_id_raw)
+        loc_name = loc.name if loc else "Неизвестно"
+        db2.close()
+    await state.update_data(location_id=loc_id_raw, package_ids=pkg_ids)
+    await state.set_state(BindPost.enter_link)
     await callback.message.edit_text(
-        "📦 Выберите пакет:",
-        reply_markup=packages_kb(
-            packages, "bind_pkg", back_cb="back:bind:location",
-            extra_buttons=_bind_package_id_button()
-        )
+        f"🔗 Отправьте ссылку на пост из канала для <b>{loc_name}</b> ({len(packages)} пакетов):\n"
+        "• <code>https://t.me/channel/123</code>\n"
+        "• <code>https://t.me/c/1234567890/123</code>",
+        reply_markup=cancel_kb("menu:posts")
     )
     await callback.answer()
 

@@ -57,7 +57,7 @@ def packages_menu_kb() -> InlineKeyboardMarkup:
 
 def posts_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="🔗 Привязать пост к пакету", callback_data="post:bind")],
+        [InlineKeyboardButton(text="🔗 Привязать пост канала", callback_data="post:bind")],
         [InlineKeyboardButton(text="🔍 Предпросмотр поста", callback_data="post:preview")],
         [InlineKeyboardButton(text="ℹ️ Информация о посте", callback_data="post:info")],
         [InlineKeyboardButton(text="🔎 Найти пост по ссылке", callback_data="menu:find")],
