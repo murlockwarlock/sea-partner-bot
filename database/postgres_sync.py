@@ -133,11 +133,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if pkg and not pkg.source_pg_id:
                     pkg.source_pg_id = opkg.id
             else:
-                # Auto-detect location from package name
-                city = _detect_city(opkg.name)
-                location_id = _get_or_create_location(city, db_sqlite, loc_cache) if city else None
-
-                new_pkg = Package(name=opkg.name, location_id=location_id, source_pg_id=opkg.id)
+                # Новый пакет — создаём без локации, привязка вручную
+                new_pkg = Package(name=opkg.name, location_id=None, source_pg_id=opkg.id)
                 db_sqlite.add(new_pkg)
                 db_sqlite.commit()
                 db_sqlite.refresh(new_pkg)
@@ -247,42 +244,12 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 added_count += 1
 
         db_sqlite.commit()
-            
-        # Синхронизация постов
-        from database.models import ChannelPost
-        posts_added = 0
-        
-        for op_id, new_id in pkgs_map.items():
-            sql = text("SELECT chat_id, MAX(message_id) FROM partner_posts WHERE package_id = :pkg_id GROUP BY chat_id")
-            res = db_pg.execute(sql, {"pkg_id": op_id}).fetchall()
-            
-            for row in res:
-                chat_id = str(row[0])
-                msg_id = row[1]
-                
-                exists = db_sqlite.query(ChannelPost).filter_by(
-                    package_id=new_id, channel_id=chat_id
-                ).first()
-                
-                if not exists:
-                    post = ChannelPost(
-                        package_id=new_id,
-                        channel_id=chat_id,
-                        message_id=msg_id,
-                        has_media=False
-                    )
-                    db_sqlite.add(post)
-                    posts_added += 1
-                    affected_package_ids.add(new_id)
-                    
-        db_sqlite.commit()
-        # Fix any remaining packages without location (e.g. already existed before this sync)
-        fix_result = fix_package_locations(db_sqlite)
+
         return {
             "added": added_count,
             "updated": updated_count,
-            "posts_added": posts_added,
-            "locations_fixed": fix_result["updated"],
+            "posts_added": 0,
+            "locations_fixed": 0,
             "affected_package_ids": sorted(affected_package_ids),
             "error": None,
         }
