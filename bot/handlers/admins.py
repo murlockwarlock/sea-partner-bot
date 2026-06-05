@@ -9,7 +9,7 @@ from bot.keyboards.admin_kb import (
     admins_menu_kb, admins_kb, cancel_kb, main_menu_kb
 )
 from bot.states import ManageAdmins
-from bot.utils import admin_only_cb, admin_only, get_admin_info, parse_user_link
+from bot.utils import admin_only_cb, admin_only, get_admin_info, notify_log_chat, parse_user_link
 from config import SUPER_ADMIN_IDS
 from database.models import SessionLocal
 from database import crud
@@ -83,6 +83,13 @@ async def admin_add_process(message: Message, state: FSMContext):
         crud.add_admin(db, telegram_id=new_admin_id, username=target_username,
                        full_name=target_name, added_by_id=admin_id)
         db.commit()
+        await notify_log_chat(
+            message.bot,
+            f"👤 [{admin_username or admin_id}] добавил администратора "
+            f"<code>{new_admin_id}</code>"
+            f"{f' (@{target_username})' if target_username else ''}"
+            f"{f' — {target_name}' if target_name else ''}"
+        )
         await message.answer(
             f"✅ Администратор с ID <code>{new_admin_id}</code> успешно добавлен.",
         )
@@ -157,6 +164,10 @@ async def admin_remove_confirm(callback: CallbackQuery, state: FSMContext):
         if is_admin:
             crud.remove_admin(db, target_id, removed_by_id=admin_id)
             db.commit()
+            await notify_log_chat(
+                callback.bot,
+                f"👤 [{admin_username or admin_id}] удалил администратора <code>{target_id}</code>"
+            )
             await callback.answer(f"Администратор {target_id} удален.", show_alert=True)
         else:
             await callback.answer("Администратор уже удален.", show_alert=True)

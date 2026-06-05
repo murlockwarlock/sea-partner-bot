@@ -10,7 +10,7 @@ from bot.keyboards.admin_kb import (
     cancel_kb, main_menu_kb, media_menu_kb
 )
 from bot.states import AddMedia, DeleteMedia
-from bot.utils import admin_only_cb, admin_only, get_admin_info, format_package_ref, format_post_ref
+from bot.utils import admin_only_cb, admin_only, get_admin_info, format_package_ref, format_post_ref, notify_log_chat
 from database.models import SessionLocal
 from database import crud
 from userbot.editor import update_package_posts
@@ -334,6 +334,10 @@ async def media_delete_do(callback: CallbackQuery, state: FSMContext):
         package = crud.get_package(db, pkg_id)
         db.commit()
         db.refresh(package)
+        await notify_log_chat(
+            callback.bot,
+            f"🖼 [{admin_username or admin_id}] удалил медиа пакета {format_package_ref(package)}"
+        )
         channel_posts = crud.get_channel_posts(db, pkg_id)
 
         await state.clear()

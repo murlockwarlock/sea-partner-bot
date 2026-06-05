@@ -443,6 +443,14 @@ async def card_post_unbind(callback: CallbackQuery, state: FSMContext):
             if remaining:
                 await update_package_posts(pkg, remaining)
         await callback.answer(f"✅ Пост отвязан из {unbound} пакетов.", show_alert=False)
+        admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
+        loc = crud.get_location(db, loc_id)
+        loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
+        await notify_log_chat(
+            callback.bot,
+            f"🔌 [{admin_username or callback.from_user.id}] отвязал пост {format_post_ref(channel_id, message_id)} "
+            f"от поста {loc_name} (из {unbound} пакетов)"
+        )
         all_posts = []
         for p in packages:
             all_posts.extend(crud.get_channel_posts(db, p.id))
@@ -831,6 +839,14 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
         )
         db.commit()
         packages = crud.get_packages(db, loc_id)
+        loc = crud.get_location(db, loc_id)
+        loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
+        await notify_log_chat(
+            callback.bot,
+            f"↕️ [{admin_username or callback.from_user.id}] отвязал пакет от поста\n"
+            f"Пакет: {format_package_ref(pkg)}\n"
+            f"Пост: {loc_name}"
+        )
         await callback.message.edit_text(
             f"✅ Пакет <b>{pkg.name}</b> отвязан от поста.",
             reply_markup=_location_packages_panel_kb(loc_id, packages)
@@ -1537,6 +1553,7 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
 
     db = SessionLocal()
     try:
+        part_label = {"header": "шапку", "footer": "подвал", "partner_template": "формат партнёра"}.get(part, part)
         if loc_id:
             loc = crud.get_location(db, loc_id)
             if part == "partner_template":
@@ -1546,6 +1563,11 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
             elif part == "footer":
                 loc.footer_text = new_text
             db.commit()
+            loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
+            await notify_log_chat(
+                callback.bot,
+                f"📝 [{admin_username or admin_id}] обновил {part_label} поста {loc_name}"
+            )
             await state.set_state(EditTemplate.choose_part)
             await state.update_data(new_text=None, part=None)
             await callback.message.edit_text(
@@ -1563,6 +1585,10 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                                                admin_username=admin_username, **kwargs)
             db.commit()
             db.refresh(pkg)
+            await notify_log_chat(
+                callback.bot,
+                f"📝 [{admin_username or admin_id}] обновил {part_label} пакета {format_package_ref(pkg)}"
+            )
             await state.set_state(EditTemplate.choose_part)
             await state.update_data(new_text=None, part=None)
             await callback.message.edit_text(
