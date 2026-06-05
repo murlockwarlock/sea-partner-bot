@@ -625,7 +625,9 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
     lookup_id = int(text)
     package_id = data.get("package_id")
     location_id = data.get("location_id")
-    back_cb = f"card_partners:{location_id}" if not package_id and location_id is not None else "back:mv_p:partner"
+    # Глобальный ли move: инициатор — cp_move (по посту), т.е. package_id пуст, location_id задан
+    is_global = (not package_id) and (location_id is not None)
+    back_cb = f"card_partners:{location_id}" if is_global else "back:mv_p:partner"
     try:
         candidates = []
         if package_id:
@@ -652,11 +654,19 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
         )
         total = len(sorted_candidates)
         last_idx = max(0, total - 1)
-        await state.update_data(partner_id=partner.id, package_id=partner.package_id, partner_context=context)
+        update_kwargs = {
+            "partner_id": partner.id,
+            "package_id": partner.package_id,
+            "partner_context": context,
+            "global_move": is_global,
+        }
+        if is_global:
+            update_kwargs["location_id"] = location_id
+        await state.update_data(**update_kwargs)
         await state.set_state(MovePartner.enter_position)
         await message.answer(
             f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n"
-            f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{total - 1}</b>\n\n"
+            f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{last_idx}</b>\n\n"
             f"Введите новую позицию (0 = первый, {last_idx} = последний):",
             reply_markup=cancel_kb(back_cb)
         )
