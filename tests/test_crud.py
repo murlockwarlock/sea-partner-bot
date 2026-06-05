@@ -32,7 +32,7 @@ def test_delete_location_detach_packages(db, location, package, active_partner):
     assert crud.get_locations(db) == []
     pkg = crud.get_package(db, pkg_id)
     assert pkg is not None
-    assert pkg.location_id is None
+    assert crud.get_package_location_ids(db, pkg_id) == []
     assert crud.get_partners(db, pkg_id) != []
 
 
@@ -52,9 +52,11 @@ def test_package_position_auto_increment(db, location):
     p2 = crud.create_package(db, location.id, "Пакет2")
     p3 = crud.create_package(db, location.id, "Пакет3")
     db.commit()
-    assert p1.position == 0
-    assert p2.position == 1
-    assert p3.position == 2
+    positions = [
+        crud.get_package_location(db, p.id, location.id).position
+        for p in (p1, p2, p3)
+    ]
+    assert positions == [0, 1, 2]
 
 
 def test_update_package_template(db, package):

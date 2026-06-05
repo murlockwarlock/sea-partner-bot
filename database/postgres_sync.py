@@ -67,18 +67,24 @@ def _get_or_create_location(city_name: str, db_sqlite, loc_cache: dict) -> int:
 
 def fix_package_locations(db_sqlite) -> dict:
     """
-    Assign location_id to packages that have None but contain a city keyword in their name.
+    Связывает пакеты без привязки к постам, если в названии есть ключ города.
     Safe to run multiple times.
     """
-    from database.models import Package, Location
+    from database.models import Package, Location, PackageLocation
+    from database.crud import attach_package_to_location
     loc_cache = {l.name: l.id for l in db_sqlite.query(Location).all()}
+    linked_locations = {(p_id, l_id) for p_id, l_id in db_sqlite.query(
+        PackageLocation.package_id, PackageLocation.location_id).all()}
     updated = 0
-    for pkg in db_sqlite.query(Package).filter(Package.location_id.is_(None)).all():
+    for pkg in db_sqlite.query(Package).all():
+        for loc_id in (loc_cache.values() or []):
+            if (pkg.id, loc_id) in linked_locations:
+                continue
         city = _detect_city(pkg.name)
-        if city:
-            pkg.location_id = _get_or_create_location(city, db_sqlite, loc_cache)
+        if city and city in loc_cache:
+            attach_package_to_location(db_sqlite, pkg.id, loc_cache[city])
             updated += 1
-            logger.info(f"Assigned location '{city}' to package '{pkg.name}' (id={pkg.id})")
+            logger.info(f"Linked location '{city}' to package '{pkg.name}' (id={pkg.id})")
     db_sqlite.commit()
     return {"updated": updated}
 
@@ -133,8 +139,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if pkg and not pkg.source_pg_id:
                     pkg.source_pg_id = opkg.id
             else:
-                # Новый пакет — создаём без локации, привязка вручную
-                new_pkg = Package(name=opkg.name, location_id=None, source_pg_id=opkg.id)
+                # Новый пакет — создаём без привязки, добавляется к постам вручную
+                new_pkg = Package(name=opkg.name, source_pg_id=opkg.id)
                 db_sqlite.add(new_pkg)
                 db_sqlite.commit()
                 db_sqlite.refresh(new_pkg)

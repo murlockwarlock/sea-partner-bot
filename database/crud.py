@@ -4,10 +4,10 @@ import json
 import re
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import or_
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, and_
+from sqlalchemy.orm import Session, aliased
 from database.models import (
-    Admin, Location, Package, Partner,
+    Admin, Location, Package, PackageLocation, Partner,
     ChannelPost, MediaAttachment, EditHistory, Account
 )
 
@@ -135,8 +135,7 @@ def delete_location(db: Session, location_id: int,
                     admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> bool:
     loc = get_location(db, location_id)
     if loc:
-        for pkg in db.query(Package).filter(Package.location_id == location_id).all():
-            pkg.location_id = None
+        db.query(PackageLocation).filter(PackageLocation.location_id == location_id).delete()
         log(db, admin_id=admin_id, admin_username=admin_username,
             entity_type="location", entity_id=loc.id, entity_name=loc.name, action="delete")
         db.delete(loc)
@@ -147,18 +146,92 @@ def delete_location(db: Session, location_id: int,
 # ── Packages ──────────────────────────────────────────────────
 
 def get_packages(db: Session, location_id: int) -> list[Package]:
+    """Пакеты, привязанные к посту (локации), упорядочены по позиции в посте."""
     return (db.query(Package)
-            .filter(Package.location_id == location_id)
-            .order_by(Package.position)
+            .join(PackageLocation, PackageLocation.package_id == Package.id)
+            .filter(PackageLocation.location_id == location_id)
+            .order_by(PackageLocation.position)
             .all())
+
+
+def get_package_location_ids(db: Session, package_id: int) -> list[int]:
+    return [row[0] for row in db.query(PackageLocation.location_id)
+            .filter(PackageLocation.package_id == package_id)
+            .order_by(PackageLocation.position).all()]
+
+
+def get_package_location(db: Session, package_id: int, location_id: int) -> Optional[PackageLocation]:
+    return (db.query(PackageLocation)
+            .filter(PackageLocation.package_id == package_id,
+                    PackageLocation.location_id == location_id)
+            .first())
+
+
+def get_packages_not_in_location(db: Session, location_id: int) -> list[Package]:
+    """Пакеты, которые ещё не привязаны к данному посту."""
+    linked_ids = [row[0] for row in db.query(PackageLocation.package_id)
+                  .filter(PackageLocation.location_id == location_id).all()]
+    q = db.query(Package)
+    if linked_ids:
+        q = q.filter(~Package.id.in_(linked_ids))
+    return q.order_by(Package.name).all()
 
 
 def get_packages_no_location(db: Session) -> list[Package]:
-    """Пакеты без привязки к локации."""
-    return (db.query(Package)
-            .filter(Package.location_id == None)
-            .order_by(Package.name)
-            .all())
+    """Пакеты, не привязанные ни к одному посту."""
+    linked_ids = [row[0] for row in db.query(PackageLocation.package_id).distinct().all()]
+    q = db.query(Package)
+    if linked_ids:
+        q = q.filter(~Package.id.in_(linked_ids))
+    return q.order_by(Package.name).all()
+
+
+def attach_package_to_location(db: Session, package_id: int, location_id: int,
+                               position: Optional[int] = None,
+                               admin_id: Optional[int] = None,
+                               admin_username: Optional[str] = None) -> Optional[PackageLocation]:
+    """Привязывает пакет к посту. Если уже привязан — не делает ничего (идемпотентно)."""
+    existing = get_package_location(db, package_id, location_id)
+    if existing:
+        return existing
+    if position is None:
+        last = (db.query(PackageLocation)
+                .filter(PackageLocation.location_id == location_id)
+                .order_by(PackageLocation.position.desc())
+                .first())
+        position = (last.position + 1) if last else 0
+    link = PackageLocation(package_id=package_id, location_id=location_id, position=position)
+    db.add(link)
+    db.flush()
+    pkg = get_package(db, package_id)
+    log(db, admin_id=admin_id, admin_username=admin_username,
+        entity_type="package", entity_id=package_id,
+        entity_name=pkg.name if pkg else f"#{package_id}", action="link",
+        new_value={"location_id": location_id, "position": position},
+        package_id=package_id)
+    return link
+
+
+def detach_package_from_location(db: Session, package_id: int, location_id: int,
+                                 admin_id: Optional[int] = None,
+                                 admin_username: Optional[str] = None) -> bool:
+    link = get_package_location(db, package_id, location_id)
+    if not link:
+        return False
+    db.delete(link)
+    db.flush()
+    # Сдвигаем позиции оставшихся пакетов в посте, чтобы не было дыр
+    remaining = (db.query(PackageLocation)
+                 .filter(PackageLocation.location_id == location_id)
+                 .order_by(PackageLocation.position).all())
+    for i, item in enumerate(remaining):
+        item.position = i
+    pkg = get_package(db, package_id)
+    log(db, admin_id=admin_id, admin_username=admin_username,
+        entity_type="package", entity_id=package_id,
+        entity_name=pkg.name if pkg else f"#{package_id}", action="unlink",
+        old_value={"location_id": location_id}, package_id=package_id)
+    return True
 
 
 def get_package(db: Session, package_id: int) -> Optional[Package]:
@@ -179,16 +252,13 @@ def create_package(db: Session, location_id: Optional[int] = None, name: str = "
                    emoji: str = "🏠", header: str = "", footer: str = "",
                    source_pg_id: Optional[int] = None,
                    admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> Package:
-    last = (db.query(Package)
-            .filter(Package.location_id == location_id)
-            .order_by(Package.position.desc())
-            .first())
-    pos = (last.position + 1) if last else 0
-    pkg = Package(location_id=location_id, name=name, emoji=emoji,
-                  position=pos, header_text=header, footer_text=footer,
+    pkg = Package(name=name, emoji=emoji,
+                  header_text=header, footer_text=footer,
                   source_pg_id=source_pg_id)
     db.add(pkg)
     db.flush()
+    if location_id is not None:
+        attach_package_to_location(db, pkg.id, location_id, admin_id=admin_id, admin_username=admin_username)
     log(db, admin_id=admin_id, admin_username=admin_username,
         entity_type="package", entity_id=pkg.id, entity_name=name,
         action="create", new_value={"name": name, "location_id": location_id, "source_pg_id": source_pg_id})
@@ -264,15 +334,37 @@ def get_reactivatable_partners(db: Session) -> list[Partner]:
             .all())
 
 
+def get_partners_in_location(db: Session, location_id: int) -> list[Partner]:
+    """Партнёры по всем пакетам, привязанным к данному посту (локации)."""
+    package_ids = [row[0] for row in db.query(PackageLocation.package_id)
+                   .filter(PackageLocation.location_id == location_id).all()]
+    if not package_ids:
+        return []
+    return (db.query(Partner)
+            .filter(Partner.package_id.in_(package_ids))
+            .order_by(Partner.position)
+            .all())
+
+
+def get_partner_location_id(db: Session, partner: Partner) -> Optional[int]:
+    """Первый пост, в котором находится партнёр (через его пакет)."""
+    row = (db.query(PackageLocation.location_id)
+           .filter(PackageLocation.package_id == partner.package_id)
+           .order_by(PackageLocation.position)
+           .first())
+    return row[0] if row else None
+
+
 def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
-    package = get_package(db, package_id)
+    location_ids = get_package_location_ids(db, package_id)
     q = db.query(Partner)
-    if package and package.location_id is not None:
+    if location_ids:
         location_package_ids = [
-            row[0] for row in db.query(Package.id).filter(Package.location_id == package.location_id).all()
+            row[0] for row in db.query(PackageLocation.package_id)
+            .filter(PackageLocation.location_id.in_(location_ids)).all()
         ]
         q = q.filter(Partner.package_id.in_(location_package_ids))
     else:
@@ -281,7 +373,7 @@ def create_partner(db: Session, package_id: int, username: str,
     pos = (last.position + 1) if last else 0
     from datetime import date as dt_date
     is_active = end_date >= dt_date.today()
-    
+
     partner = Partner(
         package_id=package_id, username=username, display_name=display_name, telegram_id=telegram_id,
         start_date=start_date, end_date=end_date, is_active=is_active,

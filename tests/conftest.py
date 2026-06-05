@@ -32,15 +32,17 @@ def location(db):
 
 @pytest.fixture
 def package(db, location):
+    from database.models import PackageLocation
     pkg = Package(
-        location_id=location.id,
         name="Тест Пакет",
         emoji="🏠",
-        position=0,
         header_text="<b>Шапка</b>",
         footer_text="Подвал",
     )
     db.add(pkg)
+    db.flush()
+    link = PackageLocation(package_id=pkg.id, location_id=location.id, position=0)
+    db.add(link)
     db.flush()
     return pkg
 

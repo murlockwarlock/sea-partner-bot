@@ -14,7 +14,7 @@
 from datetime import datetime
 from sqlalchemy import (
     Column, Integer, String, BigInteger, Date, DateTime,
-    Boolean, ForeignKey, Text, create_engine, JSON, event
+    Boolean, ForeignKey, Text, UniqueConstraint, create_engine, JSON, event
 )
 from sqlalchemy.orm import DeclarativeBase, relationship, sessionmaker
 from config import DATABASE_URL
@@ -58,8 +58,9 @@ class Location(Base):
     notification_admin_id = Column(BigInteger, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    packages = relationship("Package", back_populates="location",
-                            cascade="all, delete-orphan", order_by="Package.position")
+    packages = relationship("PackageLocation", back_populates="location",
+                            cascade="all, delete-orphan",
+                            order_by="PackageLocation.position")
 
     def __repr__(self):
         return f"<Location {self.name}>"
@@ -76,7 +77,6 @@ class Package(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     source_pg_id = Column(BigInteger, nullable=True, unique=True)
-    location_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
     name = Column(String(100), nullable=False)
     emoji = Column(String(20), default="🏠")
     position = Column(Integer, default=0)
@@ -89,16 +89,42 @@ class Package(Base):
     partner_line_template = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
-    location = relationship("Location", back_populates="packages")
     partners = relationship("Partner", back_populates="package",
                             cascade="all, delete-orphan", order_by="Partner.position")
     channel_posts = relationship("ChannelPost", back_populates="package",
                                  cascade="all, delete-orphan")
     media = relationship("MediaAttachment", back_populates="package",
                          cascade="all, delete-orphan", order_by="MediaAttachment.position")
+    location_links = relationship("PackageLocation", back_populates="package",
+                                  cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<Package {self.name}>"
+
+
+# ── PackageLocation (many-to-many) ────────────────────────────
+
+class PackageLocation(Base):
+    """
+    Связь пакета с постом (локацией). Один пакет может быть в нескольких постах,
+    позиция уникальна внутри поста.
+    """
+    __tablename__ = "package_locations"
+    __table_args__ = (
+        UniqueConstraint("package_id", "location_id", name="uq_package_locations_pkg_loc"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    package_id = Column(Integer, ForeignKey("packages.id", ondelete="CASCADE"), nullable=False)
+    location_id = Column(Integer, ForeignKey("locations.id", ondelete="CASCADE"), nullable=False)
+    position = Column(Integer, default=0)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    package = relationship("Package", back_populates="location_links")
+    location = relationship("Location", back_populates="packages")
+
+    def __repr__(self):
+        return f"<PackageLocation pkg={self.package_id} loc={self.location_id} pos={self.position}>"
 
 
 # ── Partner ───────────────────────────────────────────────────
@@ -251,6 +277,20 @@ def init_db():
             partner_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(partners)").fetchall()}
             if "display_name" not in partner_columns:
                 conn.exec_driver_sql("ALTER TABLE partners ADD COLUMN display_name VARCHAR(200)")
+            # Миграция: packages.location_id → package_locations (many-to-many).
+            # Колонка location_id остаётся в таблице для совместимости с SQLAlchemy-метаданными,
+            # но фактически игнорируется. Реальные связи теперь в package_locations.
+            tables = {row[0] for row in conn.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+            if "package_locations" in tables:
+                existing_links = conn.exec_driver_sql(
+                    "SELECT COUNT(*) FROM package_locations").scalar() or 0
+                if existing_links == 0 and "location_id" in package_columns:
+                    conn.exec_driver_sql(
+                        "INSERT INTO package_locations (package_id, location_id, position, created_at) "
+                        "SELECT id, location_id, position, created_at FROM packages "
+                        "WHERE location_id IS NOT NULL"
+                    )
 
 
 def get_session():

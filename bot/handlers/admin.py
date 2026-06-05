@@ -111,7 +111,14 @@ def _partner_move_label(partner) -> str:
 
 
 def _flat_location_partner_rows(db, location_id: int):
-    packages = crud.get_packages_no_location(db) if location_id == 0 else crud.get_packages(db, location_id)
+    """Плоский список (partner, package) для всех пакетов в посте (локации), упорядочен по position."""
+    if location_id == 0:
+        # 0 — пакеты без привязки
+        package_ids = [row[0] for row in db.query(crud.Package.id).all()
+                       if not crud.get_package_location_ids(db, row[0])]
+        packages = [db.query(crud.Package).get(pid) for pid in package_ids]
+    else:
+        packages = crud.get_packages(db, location_id)
     rows = []
     for package in packages:
         for partner in crud.get_partners(db, package.id):
@@ -773,14 +780,9 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пакет не найден.", show_alert=True)
             return
         admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
-        old_loc_id = pkg.location_id
-        pkg.location_id = None
-        crud.log(
-            db, admin_id=callback.from_user.id,
-            admin_username=admin_username,
-            entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
-            action="update", old_value={"location_id": old_loc_id},
-            new_value={"location_id": None}, package_id=pkg.id
+        crud.detach_package_from_location(
+            db, package_id=pkg_id, location_id=loc_id,
+            admin_id=callback.from_user.id, admin_username=admin_username,
         )
         db.commit()
         packages = crud.get_packages(db, loc_id)
@@ -817,12 +819,9 @@ async def location_package_attach_start(callback: CallbackQuery, state: FSMConte
         if not loc:
             await callback.answer("Пост не найден.", show_alert=True)
             return
-        packages = [
-            pkg for pkg in db.query(crud.Package).order_by(crud.Package.location_id, crud.Package.position, crud.Package.name).all()
-            if pkg.location_id != loc_id
-        ]
+        packages = crud.get_packages_not_in_location(db, loc_id)
         if not packages:
-            await callback.answer("Нет пакетов для прикрепления.", show_alert=True)
+            await callback.answer("Все пакеты уже прикреплены к этому посту.", show_alert=True)
             return
         await state.update_data(target_location_id=loc_id)
         await state.set_state(MovePackage.choose_package)
@@ -852,22 +851,9 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
             await state.clear()
             return
         admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
-        old_location_id = pkg.location_id
-        pkg.location_id = target_location_id
-        if old_location_id != target_location_id:
-            last = (
-                db.query(crud.Package)
-                .filter(crud.Package.location_id == target_location_id, crud.Package.id != pkg.id)
-                .order_by(crud.Package.position.desc())
-                .first()
-            )
-            pkg.position = (last.position + 1) if last else 0
-        crud.log(
-            db, admin_id=callback.from_user.id,
-            admin_username=admin_username,
-            entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
-            action="update", old_value={"location_id": old_location_id},
-            new_value={"location_id": target_location_id}, package_id=pkg.id
+        crud.attach_package_to_location(
+            db, package_id=pkg_id, location_id=target_location_id,
+            admin_id=callback.from_user.id, admin_username=admin_username,
         )
         db.commit()
         db.refresh(pkg)
@@ -950,25 +936,11 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
 
     moved = 0
     admin_username = f"@{message.from_user.username}" if message.from_user.username else None
-    last = (
-        db.query(crud.Package)
-        .filter(crud.Package.location_id == target_location_id)
-        .order_by(crud.Package.position.desc())
-        .first()
-    )
-    next_position = (last.position + 1) if last else 0
     for pkg in found_packages:
-        if pkg.location_id != target_location_id:
-            old_loc = pkg.location_id
-            pkg.location_id = target_location_id
-            pkg.position = next_position
-            next_position += 1
-            crud.log(
-                db, admin_id=message.from_user.id,
-                admin_username=admin_username,
-                entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
-                action="update", old_value={"location_id": old_loc},
-                new_value={"location_id": target_location_id}, package_id=pkg.id
+        if not crud.get_package_location(db, pkg.id, target_location_id):
+            crud.attach_package_to_location(
+                db, package_id=pkg.id, location_id=target_location_id,
+                admin_id=message.from_user.id, admin_username=admin_username,
             )
             moved += 1
 
@@ -1063,15 +1035,23 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
         partners = crud.get_partners(db, pkg_id)
         posts = crud.get_channel_posts(db, pkg_id)
         active_count = sum(1 for partner in partners if partner.is_active)
-        await state.update_data(package_id=pkg_id, location_id=pkg.location_id or 0)
+        loc_ids = crud.get_package_location_ids(db, pkg_id)
+        state_data = await state.get_data()
+        cur_loc = state_data.get("location_id") or (loc_ids[0] if loc_ids else 0)
+        await state.update_data(package_id=pkg_id, location_id=cur_loc)
+        loc_label = "Без поста"
+        if cur_loc:
+            cur_loc_obj = crud.get_location(db, cur_loc)
+            if cur_loc_obj:
+                loc_label = f"{cur_loc_obj.emoji} {cur_loc_obj.name}".strip()
         await callback.message.edit_text(
             f"📦 <b>{format_package_ref(pkg)}</b>\n\n"
-            f"📍 Пост: <b>{pkg.location.name if pkg.location else 'Без поста'}</b>\n"
+            f"📍 Пост: <b>{loc_label}</b>\n"
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{len(partners)}</b> всего\n"
             f"📌 Постов: <b>{len(posts)}</b>\n"
             f"🖼 Медиа: <b>{len(pkg.media)}</b>\n"
             f"🔔 Админ: <code>{pkg.notification_admin_id or 'не назначен'}</code>",
-            reply_markup=_package_panel_kb(pkg_id, pkg.location_id)
+            reply_markup=_package_panel_kb(pkg_id, cur_loc)
         )
     finally:
         db.close()
@@ -1644,20 +1624,24 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
 
     pkg = crud.get_package(db, pkg_id)
     if pkg:
-        old_location_id = pkg.location_id
-        pkg.location_id = loc_to
-        if old_location_id != loc_to and loc_to is not None:
-            last = (
-                db.query(crud.Package)
-                .filter(crud.Package.location_id == loc_to, crud.Package.id != pkg.id)
-                .order_by(crud.Package.position.desc())
-                .first()
-            )
-            pkg.position = (last.position + 1) if last else 0
+        old_location_ids = set(crud.get_package_location_ids(db, pkg.id))
+        if loc_to is None:
+            # Полностью отвязать пакет от всех постов
+            for old_loc in list(old_location_ids):
+                crud.detach_package_from_location(
+                    db, package_id=pkg.id, location_id=old_loc,
+                    admin_id=admin_id, admin_username=admin_username,
+                )
+        else:
+            if loc_to not in old_location_ids:
+                crud.attach_package_to_location(
+                    db, package_id=pkg.id, location_id=loc_to,
+                    admin_id=admin_id, admin_username=admin_username,
+                )
         crud.log(
             db, admin_id=admin_id, admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
-            action="update", old_value={"location_id": old_location_id},
+            action="update", old_value={"location_ids": sorted(old_location_ids)},
             new_value={"location_id": loc_to}, package_id=pkg.id
         )
         db.commit()
@@ -1781,7 +1765,10 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пакет не найден.", show_alert=True)
             return
 
-        await state.update_data(package_id=pkg_id, package_ids=[pkg_id], location_id=pkg.location_id or 0)
+        loc_ids = crud.get_package_location_ids(db, pkg_id)
+        state_data = await state.get_data()
+        cur_loc = state_data.get("location_id") or (loc_ids[0] if loc_ids else 0)
+        await state.update_data(package_id=pkg_id, package_ids=[pkg_id], location_id=cur_loc)
 
         if action == "partners":
             partners = crud.get_partners(db, pkg_id)
@@ -1800,7 +1787,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
                     lines.append(f"\n... ещё {len(partners) - 80}.")
             await callback.message.edit_text(
                 "\n".join(lines),
-                reply_markup=_package_panel_kb(pkg_id, pkg.location_id)
+                reply_markup=_package_panel_kb(pkg_id, cur_loc)
             )
             await callback.answer()
             return
@@ -1825,7 +1812,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             await callback.message.edit_text(
                 f"🔍 <b>Предпросмотр поста ({len(text)} симв.)</b>\n\n{_package_posts_context(pkg, posts)}"
             )
-            await callback.message.answer(text or "Пост пуст.", reply_markup=_package_panel_kb(pkg_id, pkg.location_id))
+            await callback.message.answer(text or "Пост пуст.", reply_markup=_package_panel_kb(pkg_id, cur_loc))
             await callback.answer()
             return
 
@@ -1837,7 +1824,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             else:
                 for post in posts:
                     lines.append(f"• {format_post_ref(post.channel_id, post.message_id)}")
-            await callback.message.edit_text("\n".join(lines), reply_markup=_package_panel_kb(pkg_id, pkg.location_id))
+            await callback.message.edit_text("\n".join(lines), reply_markup=_package_panel_kb(pkg_id, cur_loc))
             await callback.answer()
             return
 
@@ -2739,8 +2726,9 @@ async def package_set_admin_enter(message: Message, state: FSMContext):
         db.commit()
         db.refresh(pkg)
 
+        back_loc_id = data.get("location_id") or 0
         reply_markup = (
-            _package_panel_kb(pkg.id, pkg.location_id)
+            _package_panel_kb(pkg.id, back_loc_id)
             if data.get("admin_back_package_id") == pkg.id
             else packages_menu_kb()
         )
