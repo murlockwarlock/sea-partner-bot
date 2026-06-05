@@ -52,8 +52,9 @@ async def _notify_auto_post_update(bot, package, results, reason: str):
     await notify_log_chat(bot, msg)
 
     admin_id = None
-    if package.location and package.location.notification_admin_id:
-        admin_id = package.location.notification_admin_id
+    loc = crud.get_package_primary_location(db, package.id)
+    if loc and loc.notification_admin_id:
+        admin_id = loc.notification_admin_id
     elif package.notification_admin_id:
         admin_id = package.notification_admin_id
 
@@ -85,8 +86,9 @@ async def check_and_update_partners(bot=None):
                 )
                 if pkg:
                     admin_id = None
-                    if pkg.location and pkg.location.notification_admin_id:
-                        admin_id = pkg.location.notification_admin_id
+                    loc = crud.get_package_primary_location(db, pkg.id)
+                    if loc and loc.notification_admin_id:
+                        admin_id = loc.notification_admin_id
                     elif pkg.notification_admin_id:
                         admin_id = pkg.notification_admin_id
                     if admin_id:
@@ -168,8 +170,9 @@ async def notify_expiring_today(bot=None):
             # Уведомление конкретному админу пакета
             if pkg:
                 admin_id = None
-                if pkg.location and pkg.location.notification_admin_id:
-                    admin_id = pkg.location.notification_admin_id
+                loc = crud.get_package_primary_location(db, pkg.id)
+                if loc and loc.notification_admin_id:
+                    admin_id = loc.notification_admin_id
                 elif pkg.notification_admin_id:
                     admin_id = pkg.notification_admin_id
                 if admin_id:

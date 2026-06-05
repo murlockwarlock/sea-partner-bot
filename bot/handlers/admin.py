@@ -1489,7 +1489,7 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
                 footer_text = temp_footer
                 partner_line_template = temp_partner
                 name = loc.name
-                location = loc
+                id = None
                 partners = []
                 for pkg in loc.packages:
                     partners.extend([p for p in pkg.partners if p.is_active])
@@ -1507,7 +1507,7 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
                 footer_text = temp_footer
                 partner_line_template = temp_partner
                 name = package.name
-                location = package.location
+                id = package.id
                 partners = [p for p in package.partners if p.is_active]
 
             preview_text = build_post_text(TempPkg(), TempPkg.partners, for_aiogram=True)

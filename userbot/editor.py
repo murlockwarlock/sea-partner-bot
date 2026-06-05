@@ -110,24 +110,45 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     return "\n".join(lines)
 
 
-def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str]:
-    loc = getattr(package, 'location', None)
+def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str, str | None]:
+    """Возвращает (header, footer, partner_line_template) для рендера поста пакета.
+
+    Шаблон/шапка/подвал хранятся на посте (Location). Берём первую привязку
+    пакета (по position) — остальные посты рендерятся тем же шаблоном,
+    иначе текст в одном пакете разъедется между постами.
+    """
     loc_header = ""
     loc_footer = ""
-    if loc and not isinstance(loc, type(None)):
-        h = getattr(loc, 'header_text', None)
-        f = getattr(loc, 'footer_text', None)
-        if isinstance(h, str):
-            loc_header = h
-        if isinstance(f, str):
-            loc_footer = f
+    loc_partner_template: str | None = None
+    db = SessionLocal()
+    try:
+        first_link = (
+            db.query(crud.PackageLocation)
+            .filter(crud.PackageLocation.package_id == package.id)
+            .order_by(crud.PackageLocation.position, crud.PackageLocation.id)
+            .first()
+        )
+        if first_link is not None:
+            loc = db.get(crud.Location, first_link.location_id)
+            if loc is not None:
+                h = getattr(loc, 'header_text', None)
+                f = getattr(loc, 'footer_text', None)
+                if isinstance(h, str):
+                    loc_header = h
+                if isinstance(f, str):
+                    loc_footer = f
+                v = getattr(loc, 'partner_line_template', None)
+                if isinstance(v, str):
+                    loc_partner_template = v
+    finally:
+        db.close()
     header = (loc_header or getattr(package, 'header_text', None) or "").strip()
     footer = (loc_footer or getattr(package, 'footer_text', None) or "").strip()
 
     if not for_aiogram:
         header = header.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
         footer = footer.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
-    return header, footer
+    return header, footer, loc_partner_template
 
 
 def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> str:
@@ -149,23 +170,14 @@ def _compose_combined_post_text(post_packages: list[Package]) -> str:
     footer = ""
     partner_rows = []
     for package in post_packages:
-        pkg_header, pkg_footer = _prepare_template_text(package, for_aiogram=False)
+        pkg_header, pkg_footer, loc_pt = _prepare_template_text(package, for_aiogram=False)
         if not header and pkg_header:
             header = pkg_header
         if not footer and pkg_footer:
             footer = pkg_footer
 
-        loc = getattr(package, 'location', None)
-        pt = None
-        if loc and not isinstance(loc, type(None)):
-            v = getattr(loc, 'partner_line_template', None)
-            if isinstance(v, str):
-                pt = v
-        if not pt:
-            pt = getattr(package, "partner_line_template", None)
-        partner_template = pt
-        if not isinstance(partner_template, str) or not partner_template:
-            partner_template = DEFAULT_PARTNER_TEMPLATE
+        pt = loc_pt or getattr(package, "partner_line_template", None)
+        partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
         active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
         partner_rows.extend(
             (p.position, p.id, format_partner_line(p, partner_template))
@@ -218,19 +230,10 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
 
     Итоговый текст передаётся Telegram с parse_mode=HTML.
     """
-    header, footer = _prepare_template_text(package, for_aiogram)
+    header, footer, loc_pt = _prepare_template_text(package, for_aiogram)
 
-    loc = getattr(package, 'location', None)
-    pt = None
-    if loc and not isinstance(loc, type(None)):
-        v = getattr(loc, 'partner_line_template', None)
-        if isinstance(v, str):
-            pt = v
-    if not pt:
-        pt = getattr(package, "partner_line_template", None)
-    partner_template = pt
-    if not isinstance(partner_template, str) or not partner_template:
-        partner_template = DEFAULT_PARTNER_TEMPLATE
+    pt = loc_pt or getattr(package, "partner_line_template", None)
+    partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
     partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
     return _truncate_post_text(package, _compose_post_text(header, partner_lines, footer))
 
@@ -239,18 +242,9 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
                                post_count: int, for_aiogram: bool = False) -> list[str]:
     """Возвращает текст для каждого привязанного поста, разбивая партнёров по лимиту Telegram."""
     post_count = max(1, post_count)
-    header, footer = _prepare_template_text(package, for_aiogram)
-    loc = getattr(package, 'location', None)
-    pt = None
-    if loc and not isinstance(loc, type(None)):
-        v = getattr(loc, 'partner_line_template', None)
-        if isinstance(v, str):
-            pt = v
-    if not pt:
-        pt = getattr(package, "partner_line_template", None)
-    partner_template = pt
-    if not isinstance(partner_template, str) or not partner_template:
-        partner_template = DEFAULT_PARTNER_TEMPLATE
+    header, footer, loc_pt = _prepare_template_text(package, for_aiogram)
+    pt = loc_pt or getattr(package, "partner_line_template", None)
+    partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
     partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
     full_text = _compose_post_text(header, partner_lines, footer)
     if post_count == 1 or len(full_text) <= TELEGRAM_TEXT_LIMIT:

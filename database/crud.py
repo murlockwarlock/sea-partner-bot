@@ -167,6 +167,20 @@ def get_package_location(db: Session, package_id: int, location_id: int) -> Opti
             .first())
 
 
+def get_package_primary_location(db: Session, package_id: int) -> Optional["Location"]:
+    """Возвращает первую (по position) локацию, к которой привязан пакет.
+    Используется там, где раньше был `package.location` (1-to-1) и нужно
+    одно каноничное значение — шаблон, notification_admin_id, и т.п.
+    """
+    row = (db.query(PackageLocation.location_id)
+           .filter(PackageLocation.package_id == package_id)
+           .order_by(PackageLocation.position, PackageLocation.id)
+           .first())
+    if not row:
+        return None
+    return db.query(Location).filter(Location.id == row[0]).first()
+
+
 def get_packages_not_in_location(db: Session, location_id: int) -> list[Package]:
     """Пакеты, которые ещё не привязаны к данному посту."""
     linked_ids = [row[0] for row in db.query(PackageLocation.package_id)

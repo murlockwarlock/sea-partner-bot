@@ -204,3 +204,116 @@ def test_format_partner_line_no_username_with_id():
     assert "Без имени" not in line
     assert "123456789" in line
     assert "01.2026" in line
+
+
+# ── build_post_text: location-level template fallback ─────────
+
+def test_build_post_text_uses_location_header_footer(db, monkeypatch):
+    """
+    Шаблон шапки/подвала хранится на посте (Location), не на пакете.
+    Если на пакете header_text/footer_text пустые, build_post_text всё равно
+    должен подтянуть их из связанной Location (m2m через package_locations).
+    """
+    from database.models import Location, Package, PackageLocation, Partner
+    from datetime import date, timedelta
+    import userbot.editor as editor_module
+
+    class _SessionCtx:
+        def __enter__(self_):
+            return db
+
+        def __exit__(self_, *args):
+            return False
+
+    def _fake_session_local():
+        return db
+
+    monkeypatch.setattr(editor_module, "SessionLocal", _fake_session_local)
+
+    loc = Location(
+        name="Нячанг",
+        emoji="📍",
+        header_text="<b>Шапка локации</b>",
+        footer_text="Подвал локации",
+    )
+    db.add(loc)
+    db.flush()
+
+    pkg = Package(
+        name="LITE",
+        header_text="",
+        footer_text="",
+    )
+    db.add(pkg)
+    db.flush()
+
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.flush()
+
+    db.add(Partner(
+        package_id=pkg.id,
+        username="@u1",
+        telegram_id=1,
+        start_date=date(2026, 1, 1),
+        end_date=date.today() + timedelta(days=30),
+        is_active=True,
+        position=0,
+    ))
+    db.flush()
+
+    text = build_post_text(pkg, [p for p in pkg.partners if p.is_active])
+
+    assert "<b>Шапка локации</b>" in text
+    assert "Подвал локации" in text
+    assert text.index("Шапка локации") < text.index("@u1") < text.index("Подвал локации")
+
+
+def test_build_post_text_uses_location_partner_template(db, monkeypatch):
+    """Партнёрская строка рендерится по шаблону, заданному на Location."""
+    from database.models import Location, Package, PackageLocation, Partner
+    from datetime import date, timedelta
+    import userbot.editor as editor_module
+
+    class _SessionCtx:
+        def __enter__(self_):
+            return db
+
+        def __exit__(self_, *args):
+            return False
+
+    def _fake_session_local():
+        return db
+
+    monkeypatch.setattr(editor_module, "SessionLocal", _fake_session_local)
+
+    loc = Location(
+        name="Нячанг",
+        header_text="",
+        footer_text="",
+        partner_line_template="{username} ★ {id}",
+    )
+    db.add(loc)
+    db.flush()
+
+    pkg = Package(name="LITE", header_text="", footer_text="", partner_line_template=None)
+    db.add(pkg)
+    db.flush()
+
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.flush()
+
+    db.add(Partner(
+        package_id=pkg.id,
+        username="@u1",
+        telegram_id=42,
+        start_date=date(2026, 1, 1),
+        end_date=date.today() + timedelta(days=30),
+        is_active=True,
+        position=0,
+    ))
+    db.flush()
+
+    text = build_post_text(pkg, [p for p in pkg.partners if p.is_active])
+
+    assert "@u1 ★ 42" in text
+    assert "ID 42 с" not in text  # default template не подмешался
