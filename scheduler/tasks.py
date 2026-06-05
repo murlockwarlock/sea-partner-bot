@@ -22,6 +22,27 @@ def _append_limited_line(lines: list[str], line: str, limit: int = AUTO_UPDATE_R
     return True
 
 
+async def _send_to_package_admins(bot, db, package, msg: str, parse_mode: str = "HTML",
+                                    err_prefix: str = "Не удалось отправить уведомление админу") -> None:
+    """Шлёт сообщение каждому notification_admin_id, привязанному к пакету.
+
+    Учитывает все посты (m2m): если пакет в двух постах и у каждого свой
+    админ — каждый получит. Если ни у одного поста админа нет, но есть
+    package.notification_admin_id — он идёт как fallback.
+    Дубликаты telegram_id схлопываются.
+    """
+    if not bot or not package:
+        return
+    admin_ids = crud.get_package_notification_admin_ids(db, package.id)
+    if not admin_ids:
+        return
+    for admin_id in admin_ids:
+        try:
+            await bot.send_message(chat_id=admin_id, text=msg, parse_mode=parse_mode)
+        except Exception as e:
+            logger.error(f"{err_prefix} {admin_id}: {e}")
+
+
 async def _notify_auto_post_update(bot, package, results, reason: str):
     if not bot or not package or not results:
         return
@@ -51,18 +72,14 @@ async def _notify_auto_post_update(bot, package, results, reason: str):
     msg = "\n".join(lines)
     await notify_log_chat(bot, msg)
 
-    admin_id = None
-    loc = crud.get_package_primary_location(db, package.id)
-    if loc and loc.notification_admin_id:
-        admin_id = loc.notification_admin_id
-    elif package.notification_admin_id:
-        admin_id = package.notification_admin_id
-
-    if admin_id:
-        try:
-            await bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")
-        except Exception as e:
-            logger.error(f"Не удалось отправить отчёт автообновления админу {admin_id}: {e}")
+    db = SessionLocal()
+    try:
+        await _send_to_package_admins(
+            bot, db, package, msg,
+            err_prefix="Не удалось отправить отчёт автообновления админу",
+        )
+    finally:
+        db.close()
 
 
 async def check_and_update_partners(bot=None):
@@ -85,21 +102,11 @@ async def check_and_update_partners(bot=None):
                     f"Пакет: {format_package_ref(pkg) if pkg else f'ID {partner.package_id}'}"
                 )
                 if pkg:
-                    admin_id = None
-                    loc = crud.get_package_primary_location(db, pkg.id)
-                    if loc and loc.notification_admin_id:
-                        admin_id = loc.notification_admin_id
-                    elif pkg.notification_admin_id:
-                        admin_id = pkg.notification_admin_id
-                    if admin_id:
-                        try:
-                            await bot.send_message(
-                                chat_id=admin_id,
-                                text=f"⚠️ У партнера <b>{partner.username}</b> в пакете <b>{pkg.name}</b> сегодня закончился срок размещения ({partner.end_date})!",
-                                parse_mode="HTML"
-                            )
-                        except Exception as e:
-                            logger.error(f"Не удалось отправить уведомление админу {admin_id}: {e}")
+                    await _send_to_package_admins(
+                        bot, db, pkg,
+                        f"⚠️ У партнера <b>{partner.username}</b> в пакете <b>{pkg.name}</b> "
+                        f"сегодня закончился срок размещения ({partner.end_date})!",
+                    )
 
         reactivatable = crud.get_reactivatable_partners(db)
         for partner in reactivatable:
@@ -167,23 +174,9 @@ async def notify_expiring_today(bot=None):
             # В лог-чат — одно сообщение на пакет
             await notify_log_chat(bot, msg)
 
-            # Уведомление конкретному админу пакета
+            # Уведомление админам всех постов пакета (m2m) + fallback на pkg.admin
             if pkg:
-                admin_id = None
-                loc = crud.get_package_primary_location(db, pkg.id)
-                if loc and loc.notification_admin_id:
-                    admin_id = loc.notification_admin_id
-                elif pkg.notification_admin_id:
-                    admin_id = pkg.notification_admin_id
-                if admin_id:
-                    try:
-                        await bot.send_message(
-                            chat_id=admin_id,
-                            text=msg,
-                            parse_mode="HTML"
-                        )
-                    except Exception as e:
-                        logger.error(f"Уведомление админу {admin_id}: {e}")
+                await _send_to_package_admins(bot, db, pkg, msg)
 
         logger.info(f"⏰ Уведомления об истекающих партнёрах отправлены ({len(pkg_map)} пакетов, {len(partners)} партнёров).")
 

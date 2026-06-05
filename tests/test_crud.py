@@ -77,6 +77,99 @@ def test_get_package_primary_location_picks_lowest_position(db):
     assert primary.id == loc_b.id  # position=1 < position=5
 
 
+# ── get_package_notification_admin_ids ────────────────────────
+
+def test_notification_admins_one_location(db, location, package):
+    """Одна локация с админом → список из одного id."""
+    location.notification_admin_id = 111
+    db.commit()
+    assert crud.get_package_notification_admin_ids(db, package.id) == [111]
+
+
+def test_notification_admins_multiple_locations_each_has_admin(db):
+    """Пакет в двух постах, у каждого свой админ → оба в списке, в порядке position."""
+    from database.models import Package, PackageLocation, Location
+
+    loc_a = Location(name="A", notification_admin_id=100)
+    loc_b = Location(name="B", notification_admin_id=200)
+    db.add_all([loc_a, loc_b])
+    db.flush()
+
+    pkg = Package(name="X")
+    db.add(pkg)
+    db.flush()
+    db.add_all([
+        PackageLocation(package_id=pkg.id, location_id=loc_a.id, position=2),
+        PackageLocation(package_id=pkg.id, location_id=loc_b.id, position=0),
+    ])
+    db.commit()
+
+    admins = crud.get_package_notification_admin_ids(db, package_id := pkg.id)
+    assert admins == [200, 100]  # position=0 (B) первый, потом position=2 (A)
+
+
+def test_notification_admins_dedup(db):
+    """Два поста с одним и тем же admin_id → один telegram_id в списке."""
+    from database.models import Package, PackageLocation, Location
+
+    loc_a = Location(name="A", notification_admin_id=555)
+    loc_b = Location(name="B", notification_admin_id=555)
+    db.add_all([loc_a, loc_b])
+    db.flush()
+
+    pkg = Package(name="X")
+    db.add(pkg)
+    db.flush()
+    db.add_all([
+        PackageLocation(package_id=pkg.id, location_id=loc_a.id, position=0),
+        PackageLocation(package_id=pkg.id, location_id=loc_b.id, position=1),
+    ])
+    db.commit()
+
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == [555]
+
+
+def test_notification_admins_location_with_no_admin_falls_back_to_package(db):
+    """Пост без админа + у пакета свой → используем пакетный."""
+    from database.models import Package, PackageLocation, Location
+
+    loc = Location(name="A", notification_admin_id=None)
+    db.add(loc)
+    db.flush()
+    pkg = Package(name="X", notification_admin_id=999)
+    db.add(pkg)
+    db.flush()
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.commit()
+
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == [999]
+
+
+def test_notification_admins_location_admin_takes_precedence_over_package(db):
+    """Если у поста есть админ, пакетный НЕ добавляется как дубль."""
+    from database.models import Package, PackageLocation, Location
+
+    loc = Location(name="A", notification_admin_id=111)
+    db.add(loc)
+    db.flush()
+    pkg = Package(name="X", notification_admin_id=999)
+    db.add(pkg)
+    db.flush()
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.commit()
+
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == [111]
+
+
+def test_notification_admins_no_links_no_admin(db):
+    """Пакет без привязок и без своего admin_id → пустой список."""
+    from database.models import Package
+    pkg = Package(name="X")
+    db.add(pkg)
+    db.commit()
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == []
+
+
 # ── Packages ──────────────────────────────────────────────────
 
 def test_create_package(db, location):

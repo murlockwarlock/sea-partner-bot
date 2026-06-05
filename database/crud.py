@@ -181,6 +181,38 @@ def get_package_primary_location(db: Session, package_id: int) -> Optional["Loca
     return db.query(Location).filter(Location.id == row[0]).first()
 
 
+def get_package_notification_admin_ids(db: Session, package_id: int) -> list[int]:
+    """Возвращает список telegram_id админов, которым надо слать уведомления
+    по пакету. Сейчас логика такая:
+
+    - Каждый пост (Location), к которому привязан пакет, может иметь своего
+      notification_admin_id → в список попадает каждый непустой.
+    - Если ни у одной локации нет своего админа, но у самого пакета
+      (Package.notification_admin_id) задан — он идёт как fallback.
+
+    Для 1-to-1 это идентично старому поведению (первый попавшийся loc.admin
+    или pkg.admin). Для m2m — каждый лок-админ получит уведомление, а pkg.admin
+    остаётся страховочным «на случай ни у кого не настроено».
+    Порядок: сначала локации по position, потом package.
+    Дедупликация: один и тот же telegram_id в нескольких локациях получит
+    одно сообщение.
+    """
+    rows = (db.query(Location.notification_admin_id)
+           .join(PackageLocation, PackageLocation.location_id == Location.id)
+           .filter(PackageLocation.package_id == package_id)
+           .order_by(PackageLocation.position, PackageLocation.id)
+           .all())
+    admin_ids: list[int] = []
+    for (admin_id,) in rows:
+        if admin_id and admin_id not in admin_ids:
+            admin_ids.append(admin_id)
+    if not admin_ids:
+        pkg = db.query(Package).filter(Package.id == package_id).first()
+        if pkg and pkg.notification_admin_id and pkg.notification_admin_id not in admin_ids:
+            admin_ids.append(pkg.notification_admin_id)
+    return admin_ids
+
+
 def get_packages_not_in_location(db: Session, location_id: int) -> list[Package]:
     """Пакеты, которые ещё не привязаны к данному посту."""
     linked_ids = [row[0] for row in db.query(PackageLocation.package_id)
