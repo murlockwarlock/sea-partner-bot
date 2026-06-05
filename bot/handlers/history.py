@@ -134,32 +134,62 @@ async def history_package_start(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(ViewHistory.choose_location, F.data.startswith("hist_loc:"))
 async def history_location(callback: CallbackQuery, state: FSMContext):
     loc_id = int(callback.data.split(":")[1])
-    db = SessionLocal()
-    packages = crud.get_packages(db, loc_id)
-    db.close()
     await state.update_data(location_id=loc_id)
-    await state.set_state(ViewHistory.choose_package)
-    await callback.message.edit_text(
-        "📦 Выберите пакет:",
-        reply_markup=packages_kb(packages, "hist_pkg", back_cb="menu:history")
-    )
-    await callback.answer()
-
-
-@router.callback_query(ViewHistory.choose_package, F.data.startswith("hist_pkg:"))
-async def history_package(callback: CallbackQuery, state: FSMContext):
-    pkg_id = int(callback.data.split(":")[1])
-    await state.update_data(package_id=pkg_id)
     await state.set_state(ViewHistory.browse)
-    await _show_history_page(callback, pkg_id, 0)
+    await _show_history_page_location(callback, loc_id, 0)
     await callback.answer()
 
 
 @router.callback_query(ViewHistory.browse, F.data.startswith("hist_page:"))
 async def history_page(callback: CallbackQuery, state: FSMContext):
-    _, pkg_id, offset = callback.data.split(":")
-    await _show_history_page(callback, int(pkg_id), int(offset))
+    data = await state.get_data()
+    loc_id = data.get("location_id")
+    _, id_str, offset = callback.data.split(":")
+    if loc_id:
+        await _show_history_page_location(callback, int(loc_id), int(offset))
+    else:
+        await _show_history_page(callback, int(id_str), int(offset))
     await callback.answer()
+
+
+async def _show_history_page_location(callback: CallbackQuery, loc_id: int, offset: int):
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        packages = crud.get_packages(db, loc_id)
+        pkg_ids = [p.id for p in packages]
+        all_entries = []
+        total = 0
+        for pkg_id in pkg_ids:
+            total += crud.get_history_count(db, package_id=pkg_id)
+            all_entries.extend(crud.get_history(db, package_id=pkg_id, limit=1000))
+        all_entries.sort(key=lambda h: h.timestamp, reverse=True)
+        page = all_entries[offset:offset + HISTORY_PAGE_SIZE]
+    finally:
+        db.close()
+
+    if not page:
+        await callback.message.edit_text(
+            f"📜 История поста <b>{loc.name}</b>: пусто",
+            reply_markup=history_menu_kb()
+        )
+        return
+
+    page_num = offset // HISTORY_PAGE_SIZE + 1
+    total_pages = max(1, (total + HISTORY_PAGE_SIZE - 1) // HISTORY_PAGE_SIZE)
+    header = f"📜 <b>История: {loc.name}</b> (стр. {page_num}/{total_pages}, всего {total})"
+    lines = [header] + [format_history_entry(h) for h in page]
+
+    text = ""
+    for line in lines:
+        if len(text) + len(line) + 1 > 4096:
+            break
+        text += line + "\n"
+
+    await callback.message.edit_text(
+        text.strip(),
+        reply_markup=history_page_kb(offset, total, HISTORY_PAGE_SIZE, loc_id)
+    )
 
 
 async def _show_history_page(callback: CallbackQuery, pkg_id: int, offset: int):

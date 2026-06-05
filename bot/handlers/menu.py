@@ -12,20 +12,33 @@ from bot.keyboards.admin_kb import (
 )
 from bot.utils import admin_only, admin_only_cb
 from database.models import SessionLocal
+from database import crud
 
 router = Router()
 
 
-MAIN_MENU_TEXT = (
-    "⚙️ <b>Админ-панель</b>\n\n"
-    "📖 <b>Как это работает:</b>\n"
-    "1. Создайте <b>Пост</b>\n"
-    "2. К посту привяжите <b>Пакеты</b>\n"
-    "3. Добавляйте <b>Партнёров</b> в пакет\n"
-    "4. <b>Привяжите пост</b> из вашего канала к пакету\n\n"
-    "<i>Оформление поста настраивается внутри пакета. Бот обновляет канал при изменениях пакета или партнёров.</i>\n\n"
-    "👇 Выберите раздел:"
-)
+def _get_main_menu_text(db) -> str:
+    locations = crud.get_locations(db)
+    total_packages = 0
+    total_partners = 0
+    active_partners = 0
+    for loc in locations:
+        packages = crud.get_packages(db, loc.id)
+        total_packages += len(packages)
+        for pkg in packages:
+            partners = crud.get_partners(db, pkg.id)
+            total_partners += len(partners)
+            active_partners += sum(1 for p in partners if p.is_active)
+
+    text = (
+        f"⚙️ <b>Админ-панель</b>\n\n"
+        f"📍 Постов: <b>{len(locations)}</b>\n"
+        f"📦 Пакетов: <b>{total_packages}</b>\n"
+        f"👥 Партнёров: <b>{active_partners}</b> активных / <b>{total_partners}</b> всего\n\n"
+        f"👇 Выберите раздел:"
+    )
+    return text
+
 
 @router.message(Command("start"))
 async def cmd_start(message: Message, state: FSMContext):
@@ -33,9 +46,10 @@ async def cmd_start(message: Message, state: FSMContext):
     if not await admin_only(message, db):
         db.close()
         return
-    db.close()
     await state.clear()
-    await message.answer(MAIN_MENU_TEXT, reply_markup=main_menu_kb())
+    text = _get_main_menu_text(db)
+    db.close()
+    await message.answer(text, reply_markup=main_menu_kb())
 
 
 @router.message(Command("menu"))
@@ -44,9 +58,10 @@ async def cmd_menu(message: Message, state: FSMContext):
     if not await admin_only(message, db):
         db.close()
         return
-    db.close()
     await state.clear()
-    await message.answer(MAIN_MENU_TEXT, reply_markup=main_menu_kb())
+    text = _get_main_menu_text(db)
+    db.close()
+    await message.answer(text, reply_markup=main_menu_kb())
 
 
 @router.message(Command("cancel"))
@@ -55,9 +70,10 @@ async def cmd_cancel(message: Message, state: FSMContext):
     if not await admin_only(message, db):
         db.close()
         return
-    db.close()
     await state.clear()
-    await message.answer(f"Действие отменено.\n\n{MAIN_MENU_TEXT}", reply_markup=main_menu_kb())
+    text = _get_main_menu_text(db)
+    db.close()
+    await message.answer(f"Действие отменено.\n\n{text}", reply_markup=main_menu_kb())
 
 
 @router.callback_query(lambda c: c.data == "menu:main")
@@ -66,9 +82,10 @@ async def menu_main(callback: CallbackQuery, state: FSMContext):
     if not await admin_only_cb(callback, db):
         db.close()
         return
-    db.close()
     await state.clear()
-    await callback.message.edit_text(MAIN_MENU_TEXT, reply_markup=main_menu_kb())
+    text = _get_main_menu_text(db)
+    db.close()
+    await callback.message.edit_text(text, reply_markup=main_menu_kb())
     await callback.answer()
 
 
@@ -200,5 +217,8 @@ async def menu_find(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(lambda c: c.data == "cancel")
 async def cancel_handler(callback: CallbackQuery, state: FSMContext):
     await state.clear()
-    await callback.message.edit_text(MAIN_MENU_TEXT, reply_markup=main_menu_kb())
+    db = SessionLocal()
+    text = _get_main_menu_text(db)
+    db.close()
+    await callback.message.edit_text(text, reply_markup=main_menu_kb())
     await callback.answer()

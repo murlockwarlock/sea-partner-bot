@@ -18,7 +18,7 @@ from bot.keyboards.admin_kb import (
 from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
     DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
-    BindLocationPost,
+    BindLocationPost, MovePartner, UpdateEndDate,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -98,6 +98,71 @@ def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboar
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data=f"pkgact:delete:{package_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к пакетам", callback_data=loc_back)],
     ])
+
+
+def _partner_move_label(partner) -> str:
+    username = (partner.username or "").strip()
+    display_name = (getattr(partner, "display_name", None) or "").strip()
+    name = username if username and not username.lstrip("@").isdigit() else display_name or username or "без имени"
+    if username and not name.startswith("@") and not username.lstrip("@").isdigit():
+        name = f"@{username.lstrip('@')}"
+    account_id = partner.telegram_id or username.lstrip("@") or partner.id
+    return f"{name} | ID {account_id}"
+
+
+def _flat_location_partner_rows(db, location_id: int):
+    packages = crud.get_packages_no_location(db) if location_id == 0 else crud.get_packages(db, location_id)
+    rows = []
+    for package in packages:
+        for partner in crud.get_partners(db, package.id):
+            rows.append((partner, package))
+    return sorted(rows, key=lambda item: (item[0].position, item[0].id))
+
+
+def _location_partner_order_text(rows, selected_partner_id: int | None = None, limit: int = 3300) -> tuple[str, int]:
+    lines = []
+    for idx, (partner, _package) in enumerate(rows):
+        marker = " 👈" if partner.id == selected_partner_id else ""
+        lines.append(f"{idx}. {_partner_move_label(partner)}{marker}")
+    text = "\n".join(lines) if lines else "(нет партнёров)"
+    if len(text) <= limit:
+        return text, len(lines)
+    trimmed = []
+    size = 0
+    for line in lines:
+        if size + len(line) + 1 > limit:
+            break
+        trimmed.append(line)
+        size += len(line) + 1
+    hidden = len(lines) - len(trimmed)
+    trimmed.append(f"... ещё {hidden}. Для быстрого выбора отправьте ID партнёра.")
+    return "\n".join(trimmed), len(lines)
+
+
+def _location_partners_list_text(loc, rows, limit: int = 3600) -> str:
+    header = f"📍 <b>{loc.emoji} {loc.name}</b> — Все партнёры\n"
+    lines = []
+    for idx, (partner, _package) in enumerate(rows, 1):
+        status = "✅" if partner.is_active else "❌"
+        days = ""
+        if partner.end_date:
+            delta = (partner.end_date - datetime.utcnow().date()).days
+            days = f" ({delta}д)" if delta > 0 else " (истёк)"
+        lines.append(f"{idx}. {status} {_partner_move_label(partner)}{days}")
+    if not lines:
+        return "Нет партнёров."
+    text = header + "\n" + "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    kept = []
+    size = len(header) + 1
+    for line in lines:
+        if size + len(line) + 1 > limit:
+            break
+        kept.append(line)
+        size += len(line) + 1
+    hidden = len(lines) - len(kept)
+    return header + "\n" + "\n".join(kept) + f"\n... ещё {hidden}. Для точного выбора используйте поиск/ввод ID."
 
 
 def _template_text_preview(text: str) -> str:
@@ -401,22 +466,12 @@ async def card_partners_all(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     try:
         loc = crud.get_location(db, loc_id)
-        packages = crud.get_packages(db, loc_id)
-        lines = [f"📍 <b>{loc.emoji} {loc.name}</b> — Все партнёры\n"]
-        for pkg in packages:
-            partners = crud.get_partners(db, pkg.id)
-            if not partners:
-                continue
-            lines.append(f"\n<b>{pkg.emoji} {pkg.name}</b>:")
-            for i, p in enumerate(partners, 1):
-                status = "✅" if p.is_active else "❌"
-                days = ""
-                if p.end_date:
-                    delta = (p.end_date - datetime.utcnow().date()).days
-                    days = f" ({delta}д)" if delta > 0 else " (истёк)"
-                lines.append(f"  {i}. {status} @{p.username}{days}")
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        rows = _flat_location_partner_rows(db, loc_id)
         await callback.message.edit_text(
-            "\n".join(lines) if len(lines) > 1 else "Нет партнёров.",
+            _location_partners_list_text(loc, rows),
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")]
             ])
@@ -441,14 +496,16 @@ async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
             return
         buttons = [
             [InlineKeyboardButton(
-                text=f"{'✅' if p.is_active else '❌'} @{p.username} ({pkg.name})",
+                text=f"{'✅' if p.is_active else '❌'} {_partner_move_label(p)}",
                 callback_data=f"cpm:{loc_id}:{p.id}"
             )]
             for p, pkg in all_partners
         ]
         buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+        await state.update_data(location_id=loc_id, package_id=None)
+        await state.set_state(MovePartner.choose_partner)
         await callback.message.edit_text(
-            "↕️ Выберите партнёра для перемещения:",
+            "↕️ Выберите партнёра для перемещения или отправьте его ID:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
         )
     finally:
@@ -467,10 +524,14 @@ async def card_partner_move_ask(callback: CallbackQuery, state: FSMContext):
         if not partner:
             await callback.answer("Партнёр не найден.", show_alert=True)
             return
-        await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id)
+        rows = _flat_location_partner_rows(db, loc_id)
+        order_text, total = _location_partner_order_text(rows, partner_id)
+        await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id, global_move=True)
         await state.set_state(MovePartner.enter_position)
         await callback.message.edit_text(
-            f"↕️ <b>Перемещение</b> @{partner.username}\n\nВведите новую позицию (0 = первый):",
+            f"↕️ <b>Перемещение</b> {_partner_move_label(partner)}\n\n"
+            f"Текущий порядок:\n{order_text}\n\n"
+            f"Введите новую позицию (0 = первый, {total - 1} = последний):",
             reply_markup=cancel_kb(f"card_partners:{loc_id}")
         )
     finally:
@@ -493,7 +554,7 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
             return
         buttons = [
             [InlineKeyboardButton(
-                text=f"{'✅' if p.is_active else '❌'} @{p.username} (до {p.end_date.strftime('%d.%m.%Y') if p.end_date else '?'})",
+                text=f"{'✅' if p.is_active else '❌'} @{p.username.lstrip('@')} (до {p.end_date.strftime('%d.%m.%Y') if p.end_date else '?'})",
                 callback_data=f"cpd:{loc_id}:{p.id}"
             )]
             for p, pkg in all_partners
@@ -663,8 +724,11 @@ async def card_info(callback: CallbackQuery, state: FSMContext):
             active_partners += sum(1 for p in pkg.partners if p.is_active)
         unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
         admin = f"<code>{loc.notification_admin_id}</code>" if loc.notification_admin_id else "не назначен"
-        header = loc.header_text[:80] + "..." if loc.header_text and len(loc.header_text) > 80 else (loc.header_text or "пусто")
-        footer = loc.footer_text[:80] + "..." if loc.footer_text and len(loc.footer_text) > 80 else (loc.footer_text or "пусто")
+        import html as html_mod
+        header_raw = (loc.header_text or "").strip()
+        footer_raw = (loc.footer_text or "").strip()
+        header = html_mod.escape(header_raw[:80] + "...") if len(header_raw) > 80 else html_mod.escape(header_raw) if header_raw else "пусто"
+        footer = html_mod.escape(footer_raw[:80] + "...") if len(footer_raw) > 80 else html_mod.escape(footer_raw) if footer_raw else "пусто"
         await callback.message.edit_text(
             f"ℹ️ <b>{loc.emoji} {loc.name}</b>\n\n"
             f"📦 Пакетов: <b>{len(packages)}</b>\n"
@@ -708,11 +772,12 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
         if not pkg:
             await callback.answer("Пакет не найден.", show_alert=True)
             return
+        admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
         old_loc_id = pkg.location_id
         pkg.location_id = None
         crud.log(
             db, admin_id=callback.from_user.id,
-            admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None,
+            admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
             action="update", old_value={"location_id": old_loc_id},
             new_value={"location_id": None}, package_id=pkg.id
@@ -786,11 +851,20 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
             await callback.answer("Пакет или пост не найдены.", show_alert=True)
             await state.clear()
             return
+        admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
         old_location_id = pkg.location_id
         pkg.location_id = target_location_id
+        if old_location_id != target_location_id:
+            last = (
+                db.query(crud.Package)
+                .filter(crud.Package.location_id == target_location_id, crud.Package.id != pkg.id)
+                .order_by(crud.Package.position.desc())
+                .first()
+            )
+            pkg.position = (last.position + 1) if last else 0
         crud.log(
             db, admin_id=callback.from_user.id,
-            admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None,
+            admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
             action="update", old_value={"location_id": old_location_id},
             new_value={"location_id": target_location_id}, package_id=pkg.id
@@ -875,13 +949,23 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         return
 
     moved = 0
+    admin_username = f"@{message.from_user.username}" if message.from_user.username else None
+    last = (
+        db.query(crud.Package)
+        .filter(crud.Package.location_id == target_location_id)
+        .order_by(crud.Package.position.desc())
+        .first()
+    )
+    next_position = (last.position + 1) if last else 0
     for pkg in found_packages:
         if pkg.location_id != target_location_id:
             old_loc = pkg.location_id
             pkg.location_id = target_location_id
+            pkg.position = next_position
+            next_position += 1
             crud.log(
                 db, admin_id=message.from_user.id,
-                admin_username=f"@{message.from_user.username}" if message.from_user.username else None,
+                admin_username=admin_username,
                 entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
                 action="update", old_value={"location_id": old_loc},
                 new_value={"location_id": target_location_id}, package_id=pkg.id
@@ -893,9 +977,19 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
 
     loc = crud.get_location(db, target_location_id)
     packages = crud.get_packages(db, target_location_id)
+    loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {target_location_id}"
+    package_refs = [format_package_ref(pkg) for pkg in found_packages]
     db.close()
 
     missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
+    await notify_log_chat(
+        message.bot,
+        f"📎 [{admin_username or message.from_user.id}] прикрепил пакеты к посту {loc_name}\n"
+        f"Введено PG ID: <code>{', '.join(map(str, package_ids_raw))}</code>\n"
+        f"Найдено: {len(found_packages)}, перемещено: {moved}"
+        + ("\n" + "\n".join(f"• {ref}" for ref in package_refs) if package_refs else "")
+        + (f"\n⚠️ Не найдены: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else "")
+    )
     await message.answer(
         f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}{missing_note}",
         reply_markup=_location_packages_panel_kb(target_location_id, packages)
@@ -1552,6 +1646,14 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
     if pkg:
         old_location_id = pkg.location_id
         pkg.location_id = loc_to
+        if old_location_id != loc_to and loc_to is not None:
+            last = (
+                db.query(crud.Package)
+                .filter(crud.Package.location_id == loc_to, crud.Package.id != pkg.id)
+                .order_by(crud.Package.position.desc())
+                .first()
+            )
+            pkg.position = (last.position + 1) if last else 0
         crud.log(
             db, admin_id=admin_id, admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
@@ -1719,7 +1821,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
 
         if action == "preview":
             posts = crud.get_channel_posts(db, pkg_id)
-            text = build_post_text(pkg, [p for p in pkg.partners if p.is_active], for_aiogram=True)
+            text = build_post_text(pkg, sorted([p for p in pkg.partners if p.is_active], key=lambda p: p.position), for_aiogram=True)
             await callback.message.edit_text(
                 f"🔍 <b>Предпросмотр поста ({len(text)} симв.)</b>\n\n{_package_posts_context(pkg, posts)}"
             )
@@ -2062,43 +2164,7 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         + "\n".join(f"• {ref}" for ref in package_refs)
     )
 
-    # Пытаемся получить текст поста и импортировать существующих партнёров
     import_note = ""
-    try:
-        if post_info and post_info.get("text"):
-            db2 = SessionLocal()
-            import_summaries = []
-            try:
-                result = None
-                for package_id in package_ids:
-                    pkg = crud.get_package(db2, package_id)
-                    pkg_label = format_package_ref(pkg) if pkg else f"ID {package_id}"
-                    import_summaries.append(
-                        f"• {pkg_label}: привязан"
-                    )
-                db2.commit()
-            finally:
-                db2.close()
-            if result and (result.get("skipped_pg_package") or result.get("skipped_existing_package")):
-                import_note = (
-                    f"\n\n📥 <b>Импорт партнёров из поста:</b>\n"
-                    + "\n".join(import_summaries)
-                )
-            elif not result or result["parsed"] == 0:
-                import_note = "\n\n⚠️ Партнёры в тексте поста не найдены (нет строк вида @username)."
-            else:
-                import_note = (
-                    f"\n\n📥 <b>Импорт партнёров из поста:</b>\n"
-                    + "\n".join(import_summaries)
-                )
-                if any("добавлено 0" not in summary for summary in import_summaries):
-                    import_note += "\n⚠️ Проверьте даты окончания у импортированных партнёров!"
-        else:
-            import_note = "\n\n⚠️ Не удалось получить текст поста (userbot не настроен или ошибка доступа)."
-    except asyncio.TimeoutError:
-        import_note = "\n\n⚠️ Таймаут получения поста. Партнёры не импортированы, добавьте вручную."
-    except Exception as e:
-        import_note = f"\n\n⚠️ Ошибка импорта партнёров: {e}"
 
     return (
         f"✅ Пост привязан{media_note}!\n"
@@ -2106,7 +2172,6 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         f"Message ID: <code>{data['message_id']}</code>\n"
         f"Пакетов: {len(package_refs)}"
         f"{detect_note}"
-        f"{import_note}"
     )
 
 
@@ -2376,7 +2441,7 @@ async def post_preview_package(callback: CallbackQuery, state: FSMContext):
     try:
         package = crud.get_package(db, pkg_id)
         db.refresh(package)
-        active = [p for p in package.partners if p.is_active]
+        active = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
         # Для предпросмотра передаём for_aiogram=True, чтобы не ломать теги
         text = build_post_text(package, active, for_aiogram=True)
         media_count = len(package.media)
@@ -2545,29 +2610,38 @@ async def refresh_all_posts(callback: CallbackQuery):
         packages = crud.get_all_packages_with_posts(db)
         total_ok, total_fail = 0, 0
         failures: list[tuple[str, str, str]] = []
-        total_posts = sum(len(crud.get_channel_posts(db, pkg.id)) for pkg in packages)
-        done_posts = 0
-        for idx, pkg in enumerate(packages, 1):
+        seen_posts = set()
+        unique_posts = []
+        for pkg in packages:
             db.refresh(pkg)
-            channel_posts = crud.get_channel_posts(db, pkg.id)
+            for cp in crud.get_channel_posts(db, pkg.id):
+                key = (cp.channel_id, cp.message_id)
+                if key not in seen_posts:
+                    seen_posts.add(key)
+                    unique_posts.append((pkg, cp))
+        total_posts = len(unique_posts)
+        done_posts = 0
+        for idx, (pkg, cp) in enumerate(unique_posts, 1):
             try:
                 await callback.message.edit_text(
                     "🔄 Обновляю все посты...\n"
-                    f"Пакет {idx}/{len(packages)}: {format_package_ref(pkg)}\n"
-                    f"Постов: {done_posts}/{total_posts}"
+                    f"Пост {idx}/{total_posts}: {format_package_ref(pkg)}\n"
+                    f"{cp.channel_id}/{cp.message_id}"
                 )
             except Exception:
                 pass
-            results = await update_package_posts_detailed(pkg, channel_posts)
-            ok = sum(1 for result in results if result.ok)
-            fail = len(results) - ok
-            total_ok += ok
-            total_fail += fail
-            package_ref = format_package_ref(pkg)
-            for result in results:
-                if not result.ok:
-                    failures.append((package_ref, format_post_ref(result.channel_id, result.message_id), result.reason))
-            done_posts += len(channel_posts)
+            try:
+                results = await update_package_posts_detailed(pkg, [cp])
+                for result in results:
+                    if result.ok:
+                        total_ok += 1
+                    else:
+                        total_fail += 1
+                        failures.append((format_package_ref(pkg), format_post_ref(result.channel_id, result.message_id), result.reason))
+            except Exception as e:
+                total_fail += 1
+                failures.append((format_package_ref(pkg), format_post_ref(cp.channel_id, cp.message_id), str(e)))
+            done_posts += 1
     finally:
         db.close()
 

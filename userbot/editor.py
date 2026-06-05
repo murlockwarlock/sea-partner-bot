@@ -64,6 +64,13 @@ def get_client() -> Client:
         db.close()
 
 
+async def _ensure_client():
+    client = get_client()
+    if not client.is_connected:
+        await client.start()
+    return client
+
+
 def format_partner_line(partner: Partner, template: str | None = None) -> str:
     """
     Форматирует строку партнёра по шаблону.
@@ -131,7 +138,7 @@ def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> st
         parts.append("\n".join(partner_lines))
     if footer:
         parts.append(footer)
-    return "\n\n".join(parts) or "Список пуст."
+    return "\n".join(parts) or "Список пуст."
 
 
 def _compose_combined_post_text(post_packages: list[Package]) -> str:
@@ -140,7 +147,7 @@ def _compose_combined_post_text(post_packages: list[Package]) -> str:
 
     header = ""
     footer = ""
-    partner_lines = []
+    partner_rows = []
     for package in post_packages:
         pkg_header, pkg_footer = _prepare_template_text(package, for_aiogram=False)
         if not header and pkg_header:
@@ -159,9 +166,13 @@ def _compose_combined_post_text(post_packages: list[Package]) -> str:
         partner_template = pt
         if not isinstance(partner_template, str) or not partner_template:
             partner_template = DEFAULT_PARTNER_TEMPLATE
-        active_partners = [p for p in package.partners if p.is_active]
-        partner_lines.extend(format_partner_line(p, partner_template) for p in active_partners)
+        active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
+        partner_rows.extend(
+            (p.position, p.id, format_partner_line(p, partner_template))
+            for p in active_partners
+        )
 
+    partner_lines = [line for _, _, line in sorted(partner_rows)]
     text = _compose_post_text(header, partner_lines, footer)
     return _truncate_post_text(post_packages[0], text)
 
@@ -316,11 +327,10 @@ async def _edit_post_with_client(client: Client, channel_id: str, message_id: in
 async def edit_post(channel_id: str, message_id: int, text: str,
                     has_media: bool = False) -> bool:
     """Редактирует один пост в отдельной Pyrogram-сессии."""
-    client = get_client()
     try:
-        async with client:
-            result = await _edit_post_with_client(client, channel_id, message_id, text, has_media)
-            return result.ok
+        client = await _ensure_client()
+        result = await _edit_post_with_client(client, channel_id, message_id, text, has_media)
+        return result.ok
     except asyncio.TimeoutError:
         logger.warning(f"⚠️ Таймаут подключения userbot: {channel_id}/{message_id}")
         return False
@@ -331,22 +341,21 @@ async def get_post_info(channel_id: str, message_id: int) -> dict | None:
     Получает информацию о посте через userbot.
     Возвращает словарь с данными или None при ошибке.
     """
-    client = get_client()
     try:
-        async with client:
-            msg = await client.get_messages(chat_id=channel_id, message_ids=message_id)
-            if not msg:
-                return None
-            return {
-                "id": msg.id,
-                "date": msg.date,
-                "text": msg.text or msg.caption or "",
-                "has_media": msg.media is not None,
-                "media_type": str(msg.media) if msg.media else None,
-                "views": getattr(msg, "views", None),
-                "forwards": getattr(msg, "forwards", None),
-                "reactions": getattr(msg, "reactions", None),
-                "edit_date": msg.edit_date,
+        client = await _ensure_client()
+        msg = await client.get_messages(chat_id=channel_id, message_ids=message_id)
+        if not msg:
+            return None
+        return {
+            "id": msg.id,
+            "date": msg.date,
+            "text": msg.text or msg.caption or "",
+            "has_media": msg.media is not None,
+            "media_type": str(msg.media) if msg.media else None,
+            "views": getattr(msg, "views", None),
+            "forwards": getattr(msg, "forwards", None),
+            "reactions": getattr(msg, "reactions", None),
+            "edit_date": msg.edit_date,
             }
     except RPCError as e:
         logger.error(f"❌ get_post_info: {e}")
@@ -358,26 +367,25 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     if not channel_posts:
         return 0, 0
 
-    active_partners = [p for p in package.partners if p.is_active]
+    active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
     texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
 
     ok, fail = 0, 0
-    client = get_client()
     try:
-        async with client:
-            for cp, text in zip(channel_posts, texts):
-                text = _build_text_for_channel_post(package, cp, text)
-                result = await _edit_post_with_client(
-                    client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
-                )
-                if result.ok:
-                    ok += 1
-                else:
-                    fail += 1
-                await asyncio.sleep(0.2)
+        client = await _ensure_client()
+        for cp, text in zip(channel_posts, texts):
+            text = _build_text_for_channel_post(package, cp, text)
+            result = await _edit_post_with_client(
+                client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
+            )
+            if result.ok:
+                ok += 1
+            else:
+                fail += 1
+            await asyncio.sleep(0.2)
     except asyncio.TimeoutError:
         logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
-        fail += len(channel_posts) - ok
+        fail = len(channel_posts) - ok
     return ok, fail
 
 
@@ -386,20 +394,19 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     if not channel_posts:
         return []
 
-    active_partners = [p for p in package.partners if p.is_active]
+    active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
     texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
 
     results: list[PostUpdateResult] = []
-    client = get_client()
     try:
-        async with client:
-            for cp, text in zip(channel_posts, texts):
-                text = _build_text_for_channel_post(package, cp, text)
-                result = await _edit_post_with_client(
-                    client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
-                )
-                results.append(result)
-                await asyncio.sleep(0.2)
+        client = await _ensure_client()
+        for cp, text in zip(channel_posts, texts):
+            text = _build_text_for_channel_post(package, cp, text)
+            result = await _edit_post_with_client(
+                client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
+            )
+            results.append(result)
+            await asyncio.sleep(0.2)
     except asyncio.TimeoutError:
         logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
         processed = {(r.channel_id, r.message_id) for r in results}

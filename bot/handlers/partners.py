@@ -59,6 +59,35 @@ def _partner_context(partner, package=None) -> str:
     return "\n".join(lines)
 
 
+def _location_partner_rows(db, location_id: int):
+    packages = crud.get_packages_no_location(db) if location_id == 0 else crud.get_packages(db, location_id)
+    rows = []
+    for package in packages:
+        for partner in crud.get_partners(db, package.id):
+            rows.append(partner)
+    return sorted(rows, key=lambda partner: (partner.position, partner.id))
+
+
+def _move_partner_in_location(db, partner_id: int, location_id: int, new_position: int,
+                              admin_id=None, admin_username=None):
+    partner = crud.get_partner(db, partner_id)
+    if not partner:
+        return None
+    old_pos = partner.position
+    partners = [p for p in _location_partner_rows(db, location_id) if p.id != partner_id]
+    new_position = max(0, min(new_position, len(partners)))
+    partners.insert(new_position, partner)
+    for pos, item in enumerate(partners):
+        item.position = pos
+    crud.log(
+        db, admin_id=admin_id, admin_username=admin_username,
+        entity_type="partner", entity_id=partner.id, entity_name=partner.username,
+        action="move", old_value={"position": old_pos}, new_value={"position": new_position},
+        package_id=partner.package_id
+    )
+    return partner
+
+
 def parse_date(text: str) -> date | None:
     m = DATE_RE.match(text.strip())
     if not m:
@@ -516,13 +545,13 @@ async def update_date_save(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(
             f"✅ Дата окончания <b>{partner.username}</b> → <b>{d.strftime('%m.%Y')}</b>",
-            reply_markup=partners_menu_kb()
+            reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
         )
         if channel_posts:
             await update_package_posts(package, channel_posts)
     except Exception as e:
         db.rollback()
-        await message.answer(f"❌ Ошибка: {e}", reply_markup=partners_menu_kb())
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=cancel_kb(f"loc_open:{data.get('location_id', 'menu:main')}"))
     finally:
         db.close()
 
@@ -574,10 +603,55 @@ async def move_package(callback: CallbackQuery, state: FSMContext):
     await state.update_data(package_id=pkg_id, package_context=context)
     await state.set_state(MovePartner.choose_partner)
     await callback.message.edit_text(
-        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n👤 Выберите партнёра:",
+        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n👤 Выберите партнёра или отправьте его ID:",
         reply_markup=partners_kb(partners, "mv_prtn", back_cb="back:mv_p:package")
     )
     await callback.answer()
+
+
+@router.message(MovePartner.choose_partner)
+async def move_partner_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = message.text.strip()
+    if not text.isdigit():
+        db.close()
+        await message.answer("❌ Отправьте числовой ID партнёра:", reply_markup=cancel_kb("back:mv_p:partner"))
+        return
+
+    data = await state.get_data()
+    lookup_id = int(text)
+    package_id = data.get("package_id")
+    location_id = data.get("location_id")
+    back_cb = f"card_partners:{location_id}" if not package_id and location_id is not None else "back:mv_p:partner"
+    try:
+        candidates = []
+        if package_id:
+            candidates = crud.get_partners(db, int(package_id))
+        elif location_id is not None:
+            packages = crud.get_packages_no_location(db) if int(location_id) == 0 else crud.get_packages(db, int(location_id))
+            for package in packages:
+                candidates.extend(crud.get_partners(db, package.id))
+
+        partner = next((p for p in candidates if p.telegram_id == lookup_id), None)
+        if not partner:
+            partner = next((p for p in candidates if p.id == lookup_id), None)
+        if not partner:
+            await message.answer("❌ Партнёр с таким ID не найден в выбранном списке.", reply_markup=cancel_kb(back_cb))
+            return
+
+        package = crud.get_package(db, partner.package_id)
+        context = _partner_context(partner, package)
+        await state.update_data(partner_id=partner.id, package_id=partner.package_id, partner_context=context)
+        await state.set_state(MovePartner.enter_position)
+        await message.answer(
+            f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\nВведите новую позицию (0 = первый):",
+            reply_markup=cancel_kb(back_cb)
+        )
+    finally:
+        db.close()
 
 
 @router.callback_query(MovePartner.choose_partner, F.data.startswith("mv_prtn:"))
@@ -617,8 +691,16 @@ async def move_partner_save(message: Message, state: FSMContext):
     try:
         partner = crud.get_partner(db, data["partner_id"])
         p_username = partner.username
-        crud.move_partner(db, data["partner_id"], int(message.text.strip()),
-                                    admin_id=admin_id, admin_username=admin_username)
+        if data.get("global_move") and data.get("location_id") is not None:
+            crud_partner = _move_partner_in_location(
+                db, data["partner_id"], int(data["location_id"]), int(message.text.strip()),
+                admin_id=admin_id, admin_username=admin_username
+            )
+        else:
+            crud_partner = crud.move_partner(
+                db, data["partner_id"], int(message.text.strip()),
+                admin_id=admin_id, admin_username=admin_username
+            )
         package = crud.get_package(db, data["package_id"])
         db.commit()
         await notify_log_chat(
@@ -627,18 +709,31 @@ async def move_partner_save(message: Message, state: FSMContext):
             f"Пакет: {format_package_ref(package)}"
         )
         db.refresh(package)
-        channel_posts = crud.get_channel_posts(db, package.id)
+        channel_posts = []
+        if data.get("global_move") and data.get("location_id") is not None:
+            seen = set()
+            packages = crud.get_packages_no_location(db) if int(data["location_id"]) == 0 else crud.get_packages(db, int(data["location_id"]))
+            for pkg in packages:
+                db.refresh(pkg)
+                for cp in crud.get_channel_posts(db, pkg.id):
+                    key = (cp.channel_id, cp.message_id)
+                    if key not in seen:
+                        seen.add(key)
+                        channel_posts.append((pkg, cp))
+        else:
+            channel_posts = [(package, cp) for cp in crud.get_channel_posts(db, package.id)]
 
         await state.clear()
         await message.answer(
             f"✅ <b>{p_username}</b> перемещён на позицию <b>{message.text.strip()}</b>",
-            reply_markup=partners_menu_kb()
+            reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
         )
         if channel_posts:
-            await update_package_posts(package, channel_posts)
+            for pkg, cp in channel_posts:
+                await update_package_posts(pkg, [cp])
     except Exception as e:
         db.rollback()
-        await message.answer(f"❌ Ошибка: {e}", reply_markup=partners_menu_kb())
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=cancel_kb(f"loc_open:{data.get('location_id', 'menu:main')}"))
     finally:
         db.close()
 

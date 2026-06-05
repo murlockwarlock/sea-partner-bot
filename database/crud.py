@@ -268,10 +268,16 @@ def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
-    last = (db.query(Partner)
-            .filter(Partner.package_id == package_id)
-            .order_by(Partner.position.desc())
-            .first())
+    package = get_package(db, package_id)
+    q = db.query(Partner)
+    if package and package.location_id is not None:
+        location_package_ids = [
+            row[0] for row in db.query(Package.id).filter(Package.location_id == package.location_id).all()
+        ]
+        q = q.filter(Partner.package_id.in_(location_package_ids))
+    else:
+        q = q.filter(Partner.package_id == package_id)
+    last = q.order_by(Partner.position.desc()).first()
     pos = (last.position + 1) if last else 0
     from datetime import date as dt_date
     is_active = end_date >= dt_date.today()
@@ -299,6 +305,7 @@ def update_partner_end_date(db: Session, partner_id: int, new_end_date: date,
         old_date = str(partner.end_date)
         old_active = partner.is_active
         partner.end_date = new_end_date
+        partner.manual_end_date = True
         partner.updated_at = datetime.utcnow()
         if new_end_date >= date.today():
             partner.is_active = True

@@ -123,6 +123,7 @@ class Partner(Base):
     is_active = Column(Boolean, default=True)
     position = Column(Integer, default=0)
     notes = Column(Text, default="")
+    manual_end_date = Column(Boolean, default=False)
 
     added_by_admin_id = Column(BigInteger, nullable=True)   # кто добавил
     created_at = Column(DateTime, default=datetime.utcnow)

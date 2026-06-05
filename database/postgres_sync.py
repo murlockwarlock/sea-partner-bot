@@ -210,7 +210,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if existing.start_date != start:
                     existing.start_date = start
                     changed = True
-                if existing.end_date != end:
+                if existing.end_date != end and not existing.manual_end_date:
                     existing.end_date = end
                     changed = True
                 if changed:

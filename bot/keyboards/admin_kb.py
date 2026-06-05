@@ -104,7 +104,6 @@ def location_card_kb(loc_id: int, packages_count: int, posts_count: int,
         )],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"card_template:{loc_id}")],
         [InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"card_preview:{loc_id}")],
-        [InlineKeyboardButton(text="ℹ️ Информация", callback_data=f"card_info:{loc_id}")],
         [InlineKeyboardButton(text="🔔 Назначить админа", callback_data=f"card_admin:{loc_id}")],
         [InlineKeyboardButton(text="🗑 Удалить пост", callback_data=f"card_delete:{loc_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к постам", callback_data="location:list")],
@@ -247,16 +246,16 @@ def template_part_kb(back_cb: str = "menu:packages") -> InlineKeyboardMarkup:
 
 
 def history_page_kb(offset: int, total: int, page_size: int,
-                    pkg_id: int) -> InlineKeyboardMarkup:
+                    entity_id: int) -> InlineKeyboardMarkup:
     buttons = []
     row = []
     if offset > 0:
         row.append(InlineKeyboardButton(
-            text="⬅️", callback_data=f"hist_page:{pkg_id}:{offset - page_size}"
+            text="⬅️", callback_data=f"hist_page:{entity_id}:{offset - page_size}"
         ))
     if offset + page_size < total:
         row.append(InlineKeyboardButton(
-            text="➡️", callback_data=f"hist_page:{pkg_id}:{offset + page_size}"
+            text="➡️", callback_data=f"hist_page:{entity_id}:{offset + page_size}"
         ))
     if row:
         buttons.append(row)
