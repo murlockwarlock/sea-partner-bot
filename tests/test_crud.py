@@ -36,6 +36,47 @@ def test_delete_location_detach_packages(db, location, package, active_partner):
     assert crud.get_partners(db, pkg_id) != []
 
 
+def test_get_package_primary_location(db, location, package):
+    """Возвращает локацию пакета по первой (position) привязке."""
+    db.commit()
+    loc = crud.get_package_primary_location(db, package.id)
+    assert loc is not None
+    assert loc.id == location.id
+
+
+def test_get_package_primary_location_none_for_orphan(db):
+    """Пакет без привязок → None (для scheduler/tasks уведомлений это значит «нет локации»)."""
+    from database.models import Package
+    pkg = Package(name="Без привязки", header_text="", footer_text="")
+    db.add(pkg)
+    db.commit()
+    assert crud.get_package_primary_location(db, pkg.id) is None
+
+
+def test_get_package_primary_location_picks_lowest_position(db):
+    """Если пакет в нескольких локациях — берём с минимальным position."""
+    from database.models import Package, PackageLocation, Location
+
+    loc_a = Location(name="A", emoji="🅰️")
+    loc_b = Location(name="B", emoji="🅱️")
+    db.add_all([loc_a, loc_b])
+    db.flush()
+
+    pkg = Package(name="X")
+    db.add(pkg)
+    db.flush()
+
+    db.add_all([
+        PackageLocation(package_id=pkg.id, location_id=loc_a.id, position=5),
+        PackageLocation(package_id=pkg.id, location_id=loc_b.id, position=1),
+    ])
+    db.commit()
+
+    primary = crud.get_package_primary_location(db, pkg.id)
+    assert primary is not None
+    assert primary.id == loc_b.id  # position=1 < position=5
+
+
 # ── Packages ──────────────────────────────────────────────────
 
 def test_create_package(db, location):
