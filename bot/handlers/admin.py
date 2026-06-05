@@ -126,50 +126,65 @@ def _flat_location_partner_rows(db, location_id: int):
     return sorted(rows, key=lambda item: (item[0].position, item[0].id))
 
 
+def _paginate_lines_by_chars(items_with_idx: list[tuple[int, str]], header: str, page: int, per_page_chars: int = 3800):
+    """Разбивает список (idx, line) на страницы по длине текста. Возвращает (page_lines, total_pages)."""
+    pages: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] = []
+    current_size = len(header) + 1
+    for idx, line in items_with_idx:
+        line_size = len(line) + 1
+        if current and current_size + line_size > per_page_chars:
+            pages.append(current)
+            current = [(idx, line)]
+            current_size = line_size
+        else:
+            current.append((idx, line))
+            current_size += line_size
+    if current:
+        pages.append(current)
+    if not pages:
+        pages = [[]]
+    total_pages = len(pages)
+    page = max(0, min(page, total_pages - 1))
+    return pages[page], total_pages
+
+
 def _location_partner_order_text(rows, selected_partner_id: int | None = None, limit: int = 3300) -> tuple[str, int]:
-    lines = []
+    items = []
     for idx, (partner, _package) in enumerate(rows):
         marker = " 👈" if partner.id == selected_partner_id else ""
-        lines.append(f"{idx}. {_partner_move_label(partner)}{marker}")
-    text = "\n".join(lines) if lines else "(нет партнёров)"
+        items.append((idx, f"{idx}. {_partner_move_label(partner)}{marker}"))
+    text = "\n".join(line for _, line in items) if items else "(нет партнёров)"
     if len(text) <= limit:
-        return text, len(lines)
+        return text, len(items)
     trimmed = []
     size = 0
-    for line in lines:
+    for _, line in items:
         if size + len(line) + 1 > limit:
             break
         trimmed.append(line)
         size += len(line) + 1
-    hidden = len(lines) - len(trimmed)
+    hidden = len(items) - len(trimmed)
     trimmed.append(f"... ещё {hidden}. Для быстрого выбора отправьте ID партнёра.")
-    return "\n".join(trimmed), len(lines)
+    return "\n".join(trimmed), len(items)
 
 
-def _location_partners_list_text(loc, rows, limit: int = 3600) -> str:
+def _location_partners_list_page(loc, rows, page: int = 0) -> tuple[str, int]:
+    """Страница списка «Все партнёры». Возвращает (text, total_pages). Индексы 0-based."""
     header = f"📍 <b>{loc.emoji} {loc.name}</b> — Все партнёры\n"
-    lines = []
-    for idx, (partner, _package) in enumerate(rows, 1):
+    items: list[tuple[int, str]] = []
+    for idx, (partner, _package) in enumerate(rows):
         status = "✅" if partner.is_active else "❌"
         days = ""
         if partner.end_date:
             delta = (partner.end_date - datetime.utcnow().date()).days
             days = f" ({delta}д)" if delta > 0 else " (истёк)"
-        lines.append(f"{idx}. {status} {_partner_move_label(partner)}{days}")
-    if not lines:
-        return "Нет партнёров."
-    text = header + "\n" + "\n".join(lines)
-    if len(text) <= limit:
-        return text
-    kept = []
-    size = len(header) + 1
-    for line in lines:
-        if size + len(line) + 1 > limit:
-            break
-        kept.append(line)
-        size += len(line) + 1
-    hidden = len(lines) - len(kept)
-    return header + "\n" + "\n".join(kept) + f"\n... ещё {hidden}. Для точного выбора используйте поиск/ввод ID."
+        items.append((idx, f"{idx}. {status} {_partner_move_label(partner)}{days}"))
+    page_lines, total_pages = _paginate_lines_by_chars(items, header, page)
+    if not page_lines:
+        return "Нет партнёров.", 1
+    text = header + "\n" + "\n".join(line for _, line in page_lines)
+    return text, total_pages
 
 
 def _template_text_preview(text: str) -> str:
@@ -469,7 +484,9 @@ async def card_partners(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("cp_all:"))
 async def card_partners_all(callback: CallbackQuery, state: FSMContext):
-    loc_id = int(callback.data.split(":")[1])
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    page = int(parts[2]) if len(parts) > 2 else 0
     db = SessionLocal()
     try:
         loc = crud.get_location(db, loc_id)
@@ -477,12 +494,19 @@ async def card_partners_all(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пост не найден.", show_alert=True)
             return
         rows = _flat_location_partner_rows(db, loc_id)
-        await callback.message.edit_text(
-            _location_partners_list_text(loc, rows),
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")]
-            ])
-        )
+        text, total_pages = _location_partners_list_page(loc, rows, page)
+        nav = []
+        if total_pages > 1:
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"cp_all:{loc_id}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton(text="➡️", callback_data=f"cp_all:{loc_id}:{page + 1}"))
+        rows_kb = []
+        if nav:
+            rows_kb.append(nav)
+        rows_kb.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+        await callback.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows_kb))
     finally:
         db.close()
     await callback.answer()
@@ -490,7 +514,9 @@ async def card_partners_all(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data.startswith("cp_move:"))
 async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
-    loc_id = int(callback.data.split(":")[1])
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    page = int(parts[2]) if len(parts) > 2 else 0
     db = SessionLocal()
     try:
         packages = crud.get_packages(db, loc_id)
@@ -501,13 +527,28 @@ async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
         if not all_partners:
             await callback.answer("Нет партнёров.", show_alert=True)
             return
+        # Сортируем так же, как в плоском списке, чтобы пагинация была стабильной
+        all_partners.sort(key=lambda pp: (pp[0].position, pp[0].id))
+        per_page = 8
+        total_pages = max(1, (len(all_partners) + per_page - 1) // per_page)
+        page = max(0, min(page, total_pages - 1))
+        start = page * per_page
+        page_partners = all_partners[start:start + per_page]
         buttons = [
             [InlineKeyboardButton(
                 text=f"{'✅' if p.is_active else '❌'} {_partner_move_label(p)}",
                 callback_data=f"cpm:{loc_id}:{p.id}"
             )]
-            for p, pkg in all_partners
+            for p, _pkg in page_partners
         ]
+        nav = []
+        if total_pages > 1:
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"cp_move:{loc_id}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton(text="➡️", callback_data=f"cp_move:{loc_id}:{page + 1}"))
+            buttons.append(nav)
         buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
         await state.update_data(location_id=loc_id, package_id=None)
         await state.set_state(MovePartner.choose_partner)
