@@ -152,14 +152,21 @@ def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, st
 
 
 def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> str:
-    parts = []
+    """
+    Сборка поста: [header]\\n[partners]\\n\\n[footer].
+    Пустая строка ставится ТОЛЬКО между партнёрами и подвалом,
+    сверху (header → первый партнёр) — без отступа, как просили.
+    """
+    sections: list[str] = []
     if header:
-        parts.append(header)
+        sections.append(header)
     if partner_lines:
-        parts.append("\n".join(partner_lines))
+        sections.append("\n".join(partner_lines))
     if footer:
-        parts.append(footer)
-    return "\n".join(parts) or "Список пуст."
+        if sections:
+            sections.append("")  # даёт пустую строку при join
+        sections.append(footer)
+    return "\n".join(sections) or "Список пуст."
 
 
 def _compose_combined_post_text(post_packages: list[Package]) -> str:

@@ -206,6 +206,41 @@ def test_format_partner_line_no_username_with_id():
     assert "01.2026" in line
 
 
+# ── spacing: no blank above partners, blank above footer ──────
+
+def test_build_post_text_no_blank_between_header_and_partners():
+    """Между шапкой и первым партнёром НЕ должно быть пустой строки."""
+    pkg = make_package(header="HEADER", footer="FOOTER")
+    partners = [make_partner("@u1", 1, date(2026, 1, 1))]
+    text = build_post_text(pkg, partners)
+    assert "HEADER\n@u1" in text, f"Ожидался одинарный перенос между шапкой и партнёром, got: {text!r}"
+    assert "HEADER\n\n@u1" not in text, f"НЕ должно быть пустой строки между шапкой и партнёром, got: {text!r}"
+
+
+def test_build_post_text_blank_line_before_footer():
+    """Между последним партнёром и подвалом ДОЛЖНА быть пустая строка."""
+    pkg = make_package(header="HEADER", footer="FOOTER")
+    partners = [make_partner("@u1", 1, date(2026, 1, 1))]
+    text = build_post_text(pkg, partners)
+    assert text.endswith("01.2026\n\nFOOTER"), f"Ожидался пустая строка перед подвалом, got tail: {text[-40:]!r}"
+
+
+def test_build_post_text_no_blank_when_no_footer():
+    """Без подвала — никаких лишних пустых строк в конце."""
+    pkg = make_package(header="HEADER", footer="")
+    partners = [make_partner("@u1", 1, date(2026, 1, 1))]
+    text = build_post_text(pkg, partners)
+    assert text.endswith("01.2026"), f"Ожидался одинарный перенос, got tail: {text!r}"
+
+
+def test_build_post_text_blank_even_without_header():
+    """Даже без шапки — пустая строка между партнёрами и подвалом остаётся."""
+    pkg = make_package(header="", footer="FOOTER")
+    partners = [make_partner("@u1", 1, date(2026, 1, 1))]
+    text = build_post_text(pkg, partners)
+    assert text.endswith("01.2026\n\nFOOTER"), f"Ожидалась пустая строка перед подвалом, got tail: {text[-40:]!r}"
+
+
 # ── build_post_text: location-level template fallback ─────────
 
 def test_build_post_text_uses_location_header_footer(db, monkeypatch):
