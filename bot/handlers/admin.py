@@ -527,19 +527,23 @@ async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
         if not all_partners:
             await callback.answer("Нет партнёров.", show_alert=True)
             return
-        # Сортируем так же, как в плоском списке, чтобы пагинация была стабильной
         all_partners.sort(key=lambda pp: (pp[0].position, pp[0].id))
-        per_page = 8
-        total_pages = max(1, (len(all_partners) + per_page - 1) // per_page)
-        page = max(0, min(page, total_pages - 1))
-        start = page * per_page
-        page_partners = all_partners[start:start + per_page]
+        # Пагинация по суммарной длине подписей кнопок — включается только когда
+        # общий объём переваливает за лимит (≈ размер текста 3800 символов).
+        button_items: list[tuple[int, str]] = []
+        for idx, (p, _pkg) in enumerate(all_partners):
+            label = f"{'✅' if p.is_active else '❌'} {_partner_move_label(p)}"
+            button_items.append((idx, label))
+        page_items, total_pages = _paginate_lines_by_chars(
+            button_items, header="", page=page, per_page_chars=3800,
+        )
+        page_partner_objs = [all_partners[idx] for idx, _ in page_items]
         buttons = [
             [InlineKeyboardButton(
                 text=f"{'✅' if p.is_active else '❌'} {_partner_move_label(p)}",
                 callback_data=f"cpm:{loc_id}:{p.id}"
             )]
-            for p, _pkg in page_partners
+            for p, _pkg in page_partner_objs
         ]
         nav = []
         if total_pages > 1:

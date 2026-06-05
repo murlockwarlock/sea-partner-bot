@@ -644,10 +644,20 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
 
         package = crud.get_package(db, partner.package_id)
         context = _partner_context(partner, package)
+        # Текущая позиция и общее количество в той же выборке, откуда искали
+        sorted_candidates = sorted(candidates, key=lambda p: (p.position, p.id))
+        current_pos = next(
+            (i for i, p in enumerate(sorted_candidates) if p.id == partner.id),
+            0,
+        )
+        total = len(sorted_candidates)
+        last_idx = max(0, total - 1)
         await state.update_data(partner_id=partner.id, package_id=partner.package_id, partner_context=context)
         await state.set_state(MovePartner.enter_position)
         await message.answer(
-            f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\nВведите новую позицию (0 = первый):",
+            f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n"
+            f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{total - 1}</b>\n\n"
+            f"Введите новую позицию (0 = первый, {last_idx} = последний):",
             reply_markup=cancel_kb(back_cb)
         )
     finally:
