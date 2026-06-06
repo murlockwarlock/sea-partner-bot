@@ -252,6 +252,56 @@ def test_partner_position_auto(db, package):
     assert p2.position == 1
 
 
+def test_partner_positions_are_independent_between_maturity_groups(db, package):
+    old = crud.create_partner(
+        db, package.id, "@old", None, date(2025, 1, 1), date(2027, 1, 1)
+    )
+    new = crud.create_partner(
+        db, package.id, "@new", None, date.today(), date(2027, 1, 1)
+    )
+    db.commit()
+
+    assert old.is_long_term is True
+    assert new.is_long_term is False
+    assert old.position == 0
+    assert new.position == 0
+
+
+def test_start_date_crossing_threshold_moves_partner_to_group_end(db, package):
+    first = crud.create_partner(
+        db, package.id, "@first", None, date(2025, 1, 1), date(2027, 1, 1)
+    )
+    moving = crud.create_partner(
+        db, package.id, "@moving", None, date.today(), date(2027, 1, 1)
+    )
+    db.flush()
+
+    crud.update_partner_start_date(db, moving.id, date(2025, 2, 1))
+    db.commit()
+
+    assert first.position == 0
+    assert moving.is_long_term is True
+    assert moving.position == 1
+
+
+def test_group_transition_does_not_count_partner_itself(db, package):
+    moving = crud.create_partner(
+        db, package.id, "@moving", None, date.today(), date(2027, 1, 1)
+    )
+    moving.position = 99
+    db.flush()
+
+    crud.update_partner_start_date(db, moving.id, date(2025, 1, 1))
+    db.commit()
+
+    assert moving.is_long_term is True
+    assert moving.position == 0
+
+
+def test_partnership_maturity_uses_calendar_months():
+    assert crud.partnership_maturity_date(date(2025, 8, 31)) == date(2026, 2, 28)
+
+
 def test_get_expired_partners(db, package, expired_partner, active_partner):
     db.commit()
     expired = crud.get_expired_partners(db)

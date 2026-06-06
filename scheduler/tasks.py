@@ -1,6 +1,7 @@
 """Планировщик с логированием в EditHistory."""
 
 import logging
+from datetime import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 from apscheduler.triggers.cron import CronTrigger
@@ -74,6 +75,11 @@ async def check_and_update_partners(bot=None):
     from bot.utils import notify_log_chat, format_package_ref
 
     try:
+        group_changes = crud.reconcile_partner_groups(db)
+        affected_package_ids.update(p.package_id for p in group_changes)
+        for partner in group_changes:
+            logger.info(f"  ↕️ Переведён в группу 6+ месяцев: {partner.username}")
+
         expired = crud.get_expired_partners(db)
         for partner in expired:
             crud.deactivate_partner(db, partner.id, admin_id=None, admin_username=None)
@@ -237,6 +243,7 @@ def start_scheduler(bot):
         check_and_update_partners,
         args=[bot],
         trigger=IntervalTrigger(hours=1),
+        next_run_time=datetime.now(),
         id="check_partners",
         replace_existing=True,
     )

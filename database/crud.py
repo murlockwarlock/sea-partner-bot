@@ -2,6 +2,7 @@
 
 import json
 import re
+import calendar
 from datetime import date, datetime
 from typing import Optional
 from sqlalchemy import or_, and_
@@ -363,6 +364,53 @@ def get_partners(db: Session, package_id: int, only_active: bool = False) -> lis
     return q.order_by(Partner.position).all()
 
 
+def partnership_maturity_date(start_date: date) -> date:
+    month_index = start_date.month - 1 + 6
+    year = start_date.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(start_date.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)
+
+
+def is_long_term_partner(start_date: date, today: Optional[date] = None) -> bool:
+    return partnership_maturity_date(start_date) <= (today or date.today())
+
+
+def _next_group_position(db: Session, package_id: int, is_long_term: bool,
+                         exclude_partner_id: Optional[int] = None) -> int:
+    location_ids = get_package_location_ids(db, package_id)
+    package_ids = [package_id]
+    if location_ids:
+        package_ids = [
+            row[0] for row in db.query(PackageLocation.package_id)
+            .filter(PackageLocation.location_id.in_(location_ids))
+            .distinct()
+            .all()
+        ]
+    query = db.query(Partner).filter(
+        Partner.package_id.in_(package_ids),
+        Partner.is_long_term == is_long_term,
+    )
+    if exclude_partner_id is not None:
+        query = query.filter(Partner.id != exclude_partner_id)
+    last = query.order_by(Partner.position.desc()).first()
+    return (last.position + 1) if last else 0
+
+
+def reconcile_partner_groups(db: Session) -> list[Partner]:
+    changed = []
+    for partner in db.query(Partner).all():
+        expected = is_long_term_partner(partner.start_date)
+        if partner.is_long_term == expected:
+            continue
+        partner.position = _next_group_position(
+            db, partner.package_id, expected, exclude_partner_id=partner.id
+        )
+        partner.is_long_term = expected
+        changed.append(partner)
+    return changed
+
+
 def get_partner(db: Session, partner_id: int) -> Optional[Partner]:
     return db.query(Partner).filter(Partner.id == partner_id).first()
 
@@ -414,25 +462,15 @@ def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
-    location_ids = get_package_location_ids(db, package_id)
-    q = db.query(Partner)
-    if location_ids:
-        location_package_ids = [
-            row[0] for row in db.query(PackageLocation.package_id)
-            .filter(PackageLocation.location_id.in_(location_ids)).all()
-        ]
-        q = q.filter(Partner.package_id.in_(location_package_ids))
-    else:
-        q = q.filter(Partner.package_id == package_id)
-    last = q.order_by(Partner.position.desc()).first()
-    pos = (last.position + 1) if last else 0
+    long_term = is_long_term_partner(start_date)
+    pos = _next_group_position(db, package_id, long_term)
     from datetime import date as dt_date
     is_active = end_date >= dt_date.today()
 
     partner = Partner(
         package_id=package_id, username=username, display_name=display_name, telegram_id=telegram_id,
         start_date=start_date, end_date=end_date, is_active=is_active,
-        position=pos, notes=notes, added_by_admin_id=admin_id,
+        is_long_term=long_term, position=pos, notes=notes, added_by_admin_id=admin_id,
     )
     db.add(partner)
     db.flush()
@@ -471,14 +509,21 @@ def update_partner_start_date(db: Session, partner_id: int, new_start_date: date
     partner = get_partner(db, partner_id)
     if partner:
         old_date = str(partner.start_date)
+        old_group = partner.is_long_term
         partner.start_date = new_start_date
+        new_group = is_long_term_partner(new_start_date)
+        if old_group != new_group:
+            partner.position = _next_group_position(
+                db, partner.package_id, new_group, exclude_partner_id=partner.id
+            )
+            partner.is_long_term = new_group
         partner.manual_start_date = True
         partner.updated_at = datetime.utcnow()
         log(db, admin_id=admin_id, admin_username=admin_username,
             entity_type="partner", entity_id=partner.id, entity_name=partner.username,
             action="update",
-            old_value={"start_date": old_date},
-            new_value={"start_date": str(new_start_date)},
+            old_value={"start_date": old_date, "is_long_term": old_group},
+            new_value={"start_date": str(new_start_date), "is_long_term": new_group},
             package_id=partner.package_id)
     return partner
 
@@ -490,7 +535,10 @@ def move_partner(db: Session, partner_id: int, new_position: int,
         return None
     old_pos = partner.position
     partners = (db.query(Partner)
-                .filter(Partner.package_id == partner.package_id)
+                .filter(
+                    Partner.package_id == partner.package_id,
+                    Partner.is_long_term == partner.is_long_term,
+                )
                 .order_by(Partner.position)
                 .all())
     partners = [p for p in partners if p.id != partner_id]

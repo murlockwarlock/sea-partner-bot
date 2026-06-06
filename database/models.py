@@ -64,6 +64,7 @@ class Location(Base):
     emoji = Column(String(20), default="📍")
     # Шаблон поста (на уровне локации)
     header_text = Column(Text, default="")
+    middle_text = Column(Text, default="")
     footer_text = Column(Text, default="")
     partner_line_template = Column(Text, nullable=True)
     notification_admin_id = Column(BigInteger, nullable=True)
@@ -158,6 +159,7 @@ class Partner(Base):
     start_date = Column(Date, nullable=False)
     end_date = Column(Date, nullable=False)
     is_active = Column(Boolean, default=True)
+    is_long_term = Column(Boolean, default=False)
     position = Column(Integer, default=0)
     notes = Column(Text, default="")
     manual_start_date = Column(Boolean, default=False)
@@ -293,6 +295,21 @@ def init_db():
             if "manual_start_date" not in partner_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE partners ADD COLUMN manual_start_date BOOLEAN DEFAULT 0"
+                )
+            if "is_long_term" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN is_long_term BOOLEAN DEFAULT 0"
+                )
+                conn.exec_driver_sql(
+                    "UPDATE partners SET is_long_term = "
+                    "(date(start_date, '+6 months') <= date('now'))"
+                )
+            location_columns = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(locations)").fetchall()
+            }
+            if "middle_text" not in location_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE locations ADD COLUMN middle_text TEXT DEFAULT ''"
                 )
             channel_post_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(channel_posts)").fetchall()

@@ -11,7 +11,8 @@ from userbot.editor import (
 from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
 
-def make_partner(username, telegram_id, start_date, is_active=True, position=0, partner_id=0):
+def make_partner(username, telegram_id, start_date, is_active=True, position=0, partner_id=0,
+                 is_long_term=True):
     p = MagicMock(spec=Partner)
     p.username = username
     p.display_name = None
@@ -20,6 +21,7 @@ def make_partner(username, telegram_id, start_date, is_active=True, position=0, 
     p.is_active = is_active
     p.position = position
     p.id = partner_id
+    p.is_long_term = is_long_term
     return p
 
 
@@ -31,6 +33,7 @@ def make_package(header="", footer="", name="TestPkg"):
     pkg.partner_line_template = None
     pkg.partners = []
     pkg.id = 0
+    pkg.middle_text = ""
     return pkg
 
 
@@ -136,6 +139,20 @@ def test_build_post_text_order():
     idx_partner = text.index("@mid")
     idx_footer = text.index("ZZZ")
     assert idx_header < idx_partner < idx_footer
+
+
+def test_build_post_text_splits_partners_with_middle_text():
+    pkg = make_package(header="HEADER", footer="FOOTER")
+    pkg.middle_text = "NEW PARTNERS"
+    partners = [
+        make_partner("@old", 1, date(2025, 1, 1), is_long_term=True),
+        make_partner("@new", 2, date(2026, 5, 1), is_long_term=False),
+    ]
+
+    text = build_post_text(pkg, partners)
+
+    assert text.index("@old") < text.index("NEW PARTNERS") < text.index("@new")
+    assert "\n\nNEW PARTNERS\n@new" in text
 
 
 def test_build_post_texts_for_posts_duplicates_full_text_when_it_fits():

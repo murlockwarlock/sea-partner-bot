@@ -109,14 +109,15 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
 
 
 def _prepare_template_text(package: Package, for_aiogram: bool,
-                           location_id: int | None = None) -> tuple[str, str, str | None]:
-    """Возвращает (header, footer, partner_line_template) для рендера поста пакета.
+                           location_id: int | None = None) -> tuple[str, str, str, str | None]:
+    """Возвращает header, middle, footer и partner_line_template.
 
     Шаблон/шапка/подвал хранятся на посте (Location). Для реального
     Telegram-поста используется его location_id; первая привязка пакета
     остаётся fallback для предпросмотра без конкретного поста.
     """
     loc_header = ""
+    loc_middle = ""
     loc_footer = ""
     loc_partner_template: str | None = None
     db = SessionLocal()
@@ -133,40 +134,62 @@ def _prepare_template_text(package: Package, for_aiogram: bool,
         if loc is not None:
             h = getattr(loc, 'header_text', None)
             f = getattr(loc, 'footer_text', None)
+            m = getattr(loc, 'middle_text', None)
             if isinstance(h, str):
                 loc_header = h
             if isinstance(f, str):
                 loc_footer = f
+            if isinstance(m, str):
+                loc_middle = m
             v = getattr(loc, 'partner_line_template', None)
             if isinstance(v, str):
                 loc_partner_template = v
     finally:
         db.close()
     header = (loc_header or getattr(package, 'header_text', None) or "").strip()
+    middle = (loc_middle or getattr(package, 'middle_text', None) or "").strip()
     footer = (loc_footer or getattr(package, 'footer_text', None) or "").strip()
 
     if not for_aiogram:
         header = header.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
+        middle = middle.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
         footer = footer.replace("<tg-emoji emoji-id=", "<emoji id=").replace("</tg-emoji>", "</emoji>")
-    return header, footer, loc_partner_template
+    return header, middle, footer, loc_partner_template
 
 
-def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> str:
-    """
-    Сборка поста: [header]\\n[partners]\\n\\n[footer].
-    Пустая строка ставится ТОЛЬКО между партнёрами и подвалом,
-    сверху (header → первый партнёр) — без отступа, как просили.
-    """
+def _compose_post_text(header: str, long_term_lines: list[str],
+                       middle: str, new_lines: list[str], footer: str) -> str:
     sections: list[str] = []
     if header:
         sections.append(header)
-    if partner_lines:
-        sections.append("\n".join(partner_lines))
+    if long_term_lines:
+        sections.append("\n".join(long_term_lines))
+    if new_lines:
+        if sections:
+            sections.append("")
+        if middle:
+            sections.append(middle)
+        sections.append("\n".join(new_lines))
     if footer:
         if sections:
-            sections.append("")  # даёт пустую строку при join
+            sections.append("")
         sections.append(footer)
     return "\n".join(sections) or "Список пуст."
+
+
+def _partner_groups(partners: list[Partner], template: str) -> tuple[list[str], list[str]]:
+    long_term = sorted(
+        (p for p in partners if p.is_long_term),
+        key=lambda p: (p.position, p.id),
+    )
+    new = sorted(
+        (p for p in partners if not p.is_long_term),
+        key=lambda p: (p.position, p.id),
+    )
+    return (
+        [format_partner_line(p, template) for p in long_term],
+        [format_partner_line(p, template) for p in new],
+    )
 
 
 def _compose_combined_post_text(post_packages: list[Package],
@@ -175,27 +198,36 @@ def _compose_combined_post_text(post_packages: list[Package],
         return "Список пуст."
 
     header = ""
+    middle = ""
     footer = ""
-    partner_rows = []
+    long_term_rows = []
+    new_rows = []
     for package in post_packages:
-        pkg_header, pkg_footer, loc_pt = _prepare_template_text(
+        pkg_header, pkg_middle, pkg_footer, loc_pt = _prepare_template_text(
             package, for_aiogram=False, location_id=location_id
         )
         if not header and pkg_header:
             header = pkg_header
         if not footer and pkg_footer:
             footer = pkg_footer
+        if not middle and pkg_middle:
+            middle = pkg_middle
 
         pt = loc_pt or getattr(package, "partner_line_template", None)
         partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-        active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
-        partner_rows.extend(
+        active_partners = [p for p in package.partners if p.is_active]
+        long_term_rows.extend(
             (p.position, p.id, format_partner_line(p, partner_template))
-            for p in active_partners
+            for p in active_partners if p.is_long_term
+        )
+        new_rows.extend(
+            (p.position, p.id, format_partner_line(p, partner_template))
+            for p in active_partners if not p.is_long_term
         )
 
-    partner_lines = [line for _, _, line in sorted(partner_rows)]
-    text = _compose_post_text(header, partner_lines, footer)
+    long_term_lines = [line for _, _, line in sorted(long_term_rows)]
+    new_lines = [line for _, _, line in sorted(new_rows)]
+    text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     return _truncate_post_text(post_packages[0], text)
 
 
@@ -240,41 +272,58 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
 
     Итоговый текст передаётся Telegram с parse_mode=HTML.
     """
-    header, footer, loc_pt = _prepare_template_text(package, for_aiogram)
+    header, middle, footer, loc_pt = _prepare_template_text(package, for_aiogram)
 
     pt = loc_pt or getattr(package, "partner_line_template", None)
     partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-    partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
-    return _truncate_post_text(package, _compose_post_text(header, partner_lines, footer))
+    long_term_lines, new_lines = _partner_groups(active_partners, partner_template)
+    return _truncate_post_text(
+        package, _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    )
 
 
 def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
                                post_count: int, for_aiogram: bool = False) -> list[str]:
     """Возвращает текст для каждого привязанного поста, разбивая партнёров по лимиту Telegram."""
     post_count = max(1, post_count)
-    header, footer, loc_pt = _prepare_template_text(package, for_aiogram)
+    header, middle, footer, loc_pt = _prepare_template_text(package, for_aiogram)
     pt = loc_pt or getattr(package, "partner_line_template", None)
     partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-    partner_lines = [format_partner_line(p, partner_template) for p in active_partners]
-    full_text = _compose_post_text(header, partner_lines, footer)
+    long_term_lines, new_lines = _partner_groups(active_partners, partner_template)
+    partner_lines = (
+        [(True, line) for line in long_term_lines]
+        + [(False, line) for line in new_lines]
+    )
+    full_text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     if post_count == 1 or len(full_text) <= TELEGRAM_TEXT_LIMIT:
         return [_truncate_post_text(package, full_text)] * post_count
 
-    chunks: list[list[str]] = [[]]
-    for line in partner_lines:
-        candidate = chunks[-1] + [line]
-        if (len(_compose_post_text(header, candidate, footer)) <= TELEGRAM_TEXT_LIMIT
+    chunks: list[list[tuple[bool, str]]] = [[]]
+    for group_is_long_term, line in partner_lines:
+        candidate = chunks[-1] + [(group_is_long_term, line)]
+        candidate_long = [item for is_long, item in candidate if is_long]
+        candidate_new = [item for is_long, item in candidate if not is_long]
+        if (len(_compose_post_text(
+                header, candidate_long, middle, candidate_new, footer
+        )) <= TELEGRAM_TEXT_LIMIT
                 or not chunks[-1]):
-            chunks[-1].append(line)
+            chunks[-1].append((group_is_long_term, line))
             continue
         if len(chunks) < post_count:
-            chunks.append([line])
+            chunks.append([(group_is_long_term, line)])
         else:
-            chunks[-1].append(line)
+            chunks[-1].append((group_is_long_term, line))
 
-    texts = [_truncate_post_text(package, _compose_post_text(header, chunk, footer)) for chunk in chunks]
+    texts = []
+    for chunk in chunks:
+        chunk_long = [line for is_long, line in chunk if is_long]
+        chunk_new = [line for is_long, line in chunk if not is_long]
+        texts.append(_truncate_post_text(
+            package,
+            _compose_post_text(header, chunk_long, middle, chunk_new, footer),
+        ))
     while len(texts) < post_count:
-        texts.append(_compose_post_text(header, [], footer))
+        texts.append(_compose_post_text(header, [], middle, [], footer))
     if len(chunks) > post_count:
         logger.warning(f"Для пакета '{package.name}' не хватило привязанных постов для полного списка.")
     return texts[:post_count]

@@ -249,6 +249,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
 
                 added_count += 1
 
+        from database.crud import reconcile_partner_groups
+        group_changes = reconcile_partner_groups(db_sqlite)
+        affected_package_ids.update(p.package_id for p in group_changes)
         db_sqlite.commit()
 
         return {

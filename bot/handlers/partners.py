@@ -65,7 +65,10 @@ def _location_partner_rows(db, location_id: int):
     for package in packages:
         for partner in crud.get_partners(db, package.id):
             rows.append(partner)
-    return sorted(rows, key=lambda partner: (partner.position, partner.id))
+    return sorted(
+        rows,
+        key=lambda partner: (not partner.is_long_term, partner.position, partner.id),
+    )
 
 
 def _move_partner_in_location(db, partner_id: int, location_id: int, new_position: int,
@@ -74,7 +77,10 @@ def _move_partner_in_location(db, partner_id: int, location_id: int, new_positio
     if not partner:
         return None
     old_pos = partner.position
-    partners = [p for p in _location_partner_rows(db, location_id) if p.id != partner_id]
+    partners = [
+        p for p in _location_partner_rows(db, location_id)
+        if p.id != partner_id and p.is_long_term == partner.is_long_term
+    ]
     new_position = max(0, min(new_position, len(partners)))
     partners.insert(new_position, partner)
     for pos, item in enumerate(partners):
@@ -719,7 +725,10 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
         package = crud.get_package(db, partner.package_id)
         context = _partner_context(partner, package)
         # Текущая позиция и общее количество в той же выборке, откуда искали
-        sorted_candidates = sorted(candidates, key=lambda p: (p.position, p.id))
+        sorted_candidates = sorted(
+            (p for p in candidates if p.is_long_term == partner.is_long_term),
+            key=lambda p: (p.position, p.id),
+        )
         current_pos = next(
             (i for i, p in enumerate(sorted_candidates) if p.id == partner.id),
             0,
@@ -755,7 +764,13 @@ async def move_partner_choose(callback: CallbackQuery, state: FSMContext):
         partner = crud.get_partner(db, partner_id)
         package = crud.get_package(db, data.get("package_id"))
         context = _partner_context(partner, package)
-        partners = crud.get_partners(db, partner.package_id) if partner else []
+        partners = (
+            sorted([
+                p for p in crud.get_partners(db, partner.package_id)
+                if p.is_long_term == partner.is_long_term
+            ], key=lambda p: (p.position, p.id))
+            if partner else []
+        )
         current_pos = next((i for i, item in enumerate(partners, 1) if item.id == partner_id), 1)
         total = max(1, len(partners))
     finally:

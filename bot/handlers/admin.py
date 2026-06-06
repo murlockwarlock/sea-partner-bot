@@ -123,13 +123,24 @@ def _flat_location_partner_rows(db, location_id: int):
     for package in packages:
         for partner in crud.get_partners(db, package.id):
             rows.append((partner, package))
-    return sorted(rows, key=lambda item: (item[0].position, item[0].id))
+    return sorted(
+        rows,
+        key=lambda item: (
+            not item[0].is_long_term,
+            item[0].position,
+            item[0].id,
+        ),
+    )
 
 
 def _active_location_partners(db, location_id: int):
     return sorted(
         (partner for partner in crud.get_partners_in_location(db, location_id) if partner.is_active),
-        key=lambda partner: (partner.position, partner.id),
+        key=lambda partner: (
+            not partner.is_long_term,
+            partner.position,
+            partner.id,
+        ),
     )
 
 
@@ -536,7 +547,13 @@ async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
         if not all_partners:
             await callback.answer("Нет партнёров.", show_alert=True)
             return
-        all_partners.sort(key=lambda pp: (pp[0].position, pp[0].id))
+        all_partners.sort(
+            key=lambda pp: (
+                not pp[0].is_long_term,
+                pp[0].position,
+                pp[0].id,
+            )
+        )
         # Пагинация по суммарной длине подписей кнопок — включается только когда
         # общий объём переваливает за лимит (≈ размер текста 3800 символов).
         button_items: list[tuple[int, str]] = []
@@ -585,7 +602,10 @@ async def card_partner_move_ask(callback: CallbackQuery, state: FSMContext):
         if not partner:
             await callback.answer("Партнёр не найден.", show_alert=True)
             return
-        rows = _flat_location_partner_rows(db, loc_id)
+        rows = [
+            row for row in _flat_location_partner_rows(db, loc_id)
+            if row[0].is_long_term == partner.is_long_term
+        ]
         order_text, total = _location_partner_order_text(rows, partner_id)
         await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id, global_move=True)
         await state.set_state(MovePartner.enter_position)
@@ -670,6 +690,7 @@ async def card_template(callback: CallbackQuery, state: FSMContext):
             f"✏️ <b>{loc.emoji} {loc.name}</b> — Оформление поста\n\nЧто редактировать?",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="📝 Шапка поста", callback_data="tpl:header")],
+                [InlineKeyboardButton(text="📝 Текст перед новыми", callback_data="tpl:middle")],
                 [InlineKeyboardButton(text="📝 Подвал поста", callback_data="tpl:footer")],
                 [InlineKeyboardButton(text="🧩 Формат партнёра", callback_data="tpl:partner_template")],
                 [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
@@ -1418,6 +1439,8 @@ async def pkg_edit_template_loc(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(EditTemplate.choose_package, F.data.startswith("etpl_pkg:"))
 async def pkg_edit_template_pkg(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
+    data = await state.get_data()
+    loc_id = data.get("location_id")
     db = SessionLocal()
     try:
         package = crud.get_package(db, pkg_id)
@@ -1429,7 +1452,10 @@ async def pkg_edit_template_pkg(callback: CallbackQuery, state: FSMContext):
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
         f"✏️ <b>Оформление поста</b>\n\n{context}\n\nВыберите часть поста:",
-        reply_markup=template_part_kb(back_cb="back:etpl:package")
+        reply_markup=template_part_kb(
+            back_cb="back:etpl:package",
+            include_middle=bool(loc_id),
+        )
     )
     await callback.answer()
 
@@ -1445,7 +1471,11 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
     try:
         if loc_id:
             loc = crud.get_location(db, loc_id)
-            current_text = getattr(loc, f"{'header' if part == 'header' else 'footer'}_text", "") if part != "partner_template" else (loc.partner_line_template or "")
+            current_text = (
+                loc.partner_line_template or ""
+                if part == "partner_template"
+                else getattr(loc, f"{part}_text", "")
+            )
         else:
             pkg_id = data["package_id"]
             package = crud.get_package(db, pkg_id)
@@ -1454,7 +1484,8 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
         db.close()
 
     await state.set_state(EditTemplate.enter_text)
-    part_name = {"header": "шапку поста", "footer": "подвал поста",
+    part_name = {"header": "шапку поста", "middle": "текст перед новыми партнёрами",
+                 "footer": "подвал поста",
                  "partner_template": "формат партнёра в посте"}.get(part, part)
 
     if part == "partner_template":
@@ -1502,11 +1533,13 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
         if loc_id:
             loc = crud.get_location(db, loc_id)
             temp_header = html_text if part == "header" else (loc.header_text or "")
+            temp_middle = html_text if part == "middle" else (loc.middle_text or "")
             temp_footer = html_text if part == "footer" else (loc.footer_text or "")
             temp_partner = message.text if part == "partner_template" else (loc.partner_line_template or "")
 
             class TempObj:
                 header_text = temp_header
+                middle_text = temp_middle
                 footer_text = temp_footer
                 partner_line_template = temp_partner
                 name = loc.name
@@ -1557,13 +1590,20 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     callback_answered = False
     try:
-        part_label = {"header": "шапку", "footer": "подвал", "partner_template": "формат партнёра"}.get(part, part)
+        part_label = {
+            "header": "шапку",
+            "middle": "текст перед новыми партнёрами",
+            "footer": "подвал",
+            "partner_template": "формат партнёра",
+        }.get(part, part)
         if loc_id:
             loc = crud.get_location(db, loc_id)
             if part == "partner_template":
                 loc.partner_line_template = new_text
             elif part == "header":
                 loc.header_text = new_text
+            elif part == "middle":
+                loc.middle_text = new_text
             elif part == "footer":
                 loc.footer_text = new_text
             db.commit()
@@ -1578,6 +1618,7 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                 f"✅ Оформление поста <b>{loc.name}</b> обновлено.\n\nЧто ещё?",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                     [InlineKeyboardButton(text="📝 Шапка поста", callback_data="tpl:header")],
+                    [InlineKeyboardButton(text="📝 Текст перед новыми", callback_data="tpl:middle")],
                     [InlineKeyboardButton(text="📝 Подвал поста", callback_data="tpl:footer")],
                     [InlineKeyboardButton(text="🧩 Формат партнёра", callback_data="tpl:partner_template")],
                     [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
@@ -1633,7 +1674,8 @@ async def pkg_edit_template_again(callback: CallbackQuery, state: FSMContext):
     part = data.get("part", "header")
     loc_id = data.get("location_id")
     pkg_id = data.get("package_id")
-    label = {"header": "шапку поста", "footer": "подвал поста",
+    label = {"header": "шапку поста", "middle": "текст перед новыми партнёрами",
+             "footer": "подвал поста",
              "partner_template": "формат партнёра в посте"}.get(part, part)
     await state.set_state(EditTemplate.enter_text)
     back = f"loc_open:{loc_id}" if loc_id else "menu:packages"
@@ -1939,7 +1981,10 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             await state.set_state(EditTemplate.choose_part)
             await callback.message.edit_text(
                 f"✏️ <b>Оформление поста</b>\n\n{_package_posts_context(pkg, posts)}\n\nВыберите часть поста:",
-                reply_markup=template_part_kb(back_cb=f"pkg_panel:{pkg_id}")
+                reply_markup=template_part_kb(
+                    back_cb=f"pkg_panel:{pkg_id}",
+                    include_middle=bool(cur_loc),
+                )
             )
             await callback.answer()
             return
@@ -2381,7 +2426,10 @@ async def back_etpl_part(callback: CallbackQuery, state: FSMContext):
     await state.set_state(EditTemplate.choose_part)
     await callback.message.edit_text(
         f"✏️ <b>Оформление поста</b>\n\n{context}Выберите часть поста:",
-        reply_markup=template_part_kb(back_cb="back:etpl:package")
+        reply_markup=template_part_kb(
+            back_cb="back:etpl:package",
+            include_middle=bool(data.get("location_id")),
+        )
     )
     await callback.answer()
 

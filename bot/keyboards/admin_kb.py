@@ -261,13 +261,21 @@ def preview_confirm_kb(apply_data: str, edit_again_data: str) -> InlineKeyboardM
     ])
 
 
-def template_part_kb(back_cb: str = "menu:packages") -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def template_part_kb(back_cb: str = "menu:packages",
+                     include_middle: bool = False) -> InlineKeyboardMarkup:
+    rows = [
         [InlineKeyboardButton(text="📝 Шапка поста", callback_data="tpl:header")],
+    ]
+    if include_middle:
+        rows.append([InlineKeyboardButton(
+            text="📝 Текст перед новыми", callback_data="tpl:middle"
+        )])
+    rows.extend([
         [InlineKeyboardButton(text="📝 Подвал поста", callback_data="tpl:footer")],
         [InlineKeyboardButton(text="🧩 Формат партнёра в посте", callback_data="tpl:partner_template")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)],
     ])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def history_page_kb(offset: int, total: int, page_size: int,
