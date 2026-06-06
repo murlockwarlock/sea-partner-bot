@@ -88,6 +88,14 @@ def _move_partner_in_location(db, partner_id: int, location_id: int, new_positio
     return partner
 
 
+def _position_index(text: str) -> int | None:
+    """Convert a user-facing 1-based position to the internal 0-based index."""
+    if not text.strip().isdigit():
+        return None
+    position = int(text.strip())
+    return position - 1 if position >= 1 else None
+
+
 def parse_date(text: str) -> date | None:
     m = DATE_RE.match(text.strip())
     if not m:
@@ -305,7 +313,7 @@ async def partner_add_end_date(message: Message, state: FSMContext):
         f"➕ <b>Добавление партнёра</b>\n\n{data.get('package_context', '')}\n\n"
         f"👤 <b>Партнёр:</b> {data.get('username', '—')}\n"
         f"📅 <b>Срок:</b> {date.fromisoformat(data['start_date']).strftime('%d.%m.%Y')} → {d.strftime('%d.%m.%Y')}\n\n"
-        "↕️ Позиция в списке (0 = первый, пропустите = в конец):",
+        "↕️ Позиция в списке (1 = первый, пропустите = в конец):",
         reply_markup=skip_kb("back:add_partner:start")
     )
 
@@ -324,10 +332,11 @@ async def partner_add_position(message: Message, state: FSMContext):
         db.close()
         return
     db.close()
-    if not message.text.strip().isdigit():
-        await message.answer("❌ Введите число:", reply_markup=skip_kb("back:add_partner:start"))
+    position = _position_index(message.text)
+    if position is None:
+        await message.answer("❌ Введите номер позиции, начиная с 1:", reply_markup=skip_kb("back:add_partner:start"))
         return
-    await state.update_data(position=int(message.text.strip()))
+    await state.update_data(position=position)
     await _save_partner(message, state, message.from_user)
 
 
@@ -651,9 +660,9 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
         current_pos = next(
             (i for i, p in enumerate(sorted_candidates) if p.id == partner.id),
             0,
-        )
+        ) + 1
         total = len(sorted_candidates)
-        last_idx = max(0, total - 1)
+        last_pos = max(1, total)
         update_kwargs = {
             "partner_id": partner.id,
             "package_id": partner.package_id,
@@ -666,8 +675,8 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
         await state.set_state(MovePartner.enter_position)
         await message.answer(
             f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n"
-            f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{last_idx}</b>\n\n"
-            f"Введите новую позицию (0 = первый, {last_idx} = последний):",
+            f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{last_pos}</b>\n\n"
+            f"Введите новую позицию (1 = первый, {last_pos} = последний):",
             reply_markup=cancel_kb(back_cb)
         )
     finally:
@@ -683,12 +692,17 @@ async def move_partner_choose(callback: CallbackQuery, state: FSMContext):
         partner = crud.get_partner(db, partner_id)
         package = crud.get_package(db, data.get("package_id"))
         context = _partner_context(partner, package)
+        partners = crud.get_partners(db, partner.package_id) if partner else []
+        current_pos = next((i for i, item in enumerate(partners, 1) if item.id == partner_id), 1)
+        total = max(1, len(partners))
     finally:
         db.close()
     await state.update_data(partner_id=partner_id, partner_context=context)
     await state.set_state(MovePartner.enter_position)
     await callback.message.edit_text(
-        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\nВведите новую позицию (0 = первый):",
+        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n"
+        f"📍 Текущая позиция: <b>{current_pos}</b> из <b>{total}</b>\n\n"
+        f"Введите новую позицию (1 = первый, {total} = последний):",
         reply_markup=cancel_kb("back:mv_p:partner")
     )
     await callback.answer()
@@ -701,8 +715,9 @@ async def move_partner_save(message: Message, state: FSMContext):
         db.close()
         return
     db.close()
-    if not message.text.strip().isdigit():
-        await message.answer("❌ Введите число:", reply_markup=cancel_kb("back:mv_p:partner"))
+    new_position = _position_index(message.text)
+    if new_position is None:
+        await message.answer("❌ Введите номер позиции, начиная с 1:", reply_markup=cancel_kb("back:mv_p:partner"))
         return
 
     admin_id, admin_username = get_admin_info(message.from_user)
@@ -713,12 +728,12 @@ async def move_partner_save(message: Message, state: FSMContext):
         p_username = partner.username
         if data.get("global_move") and data.get("location_id") is not None:
             crud_partner = _move_partner_in_location(
-                db, data["partner_id"], int(data["location_id"]), int(message.text.strip()),
+                db, data["partner_id"], int(data["location_id"]), new_position,
                 admin_id=admin_id, admin_username=admin_username
             )
         else:
             crud_partner = crud.move_partner(
-                db, data["partner_id"], int(message.text.strip()),
+                db, data["partner_id"], new_position,
                 admin_id=admin_id, admin_username=admin_username
             )
         package = crud.get_package(db, data["package_id"])
@@ -743,14 +758,24 @@ async def move_partner_save(message: Message, state: FSMContext):
         else:
             channel_posts = [(package, cp) for cp in crud.get_channel_posts(db, package.id)]
 
-        await state.clear()
-        await message.answer(
-            f"✅ <b>{p_username}</b> перемещён на позицию <b>{message.text.strip()}</b>",
-            reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
-        )
+        updated, failed = 0, 0
         if channel_posts:
             for pkg, cp in channel_posts:
-                await update_package_posts(pkg, [cp])
+                ok, fail = await update_package_posts(pkg, [cp])
+                updated += ok
+                failed += fail
+
+        await state.clear()
+        update_status = ""
+        if channel_posts:
+            update_status = f"\n\n🔄 Посты обновлены: <b>{updated}</b>"
+            if failed:
+                update_status += f", ошибок: <b>{failed}</b>"
+        await message.answer(
+            f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position + 1}</b>"
+            f"{update_status}",
+            reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
+        )
     except Exception as e:
         db.rollback()
         await message.answer(f"❌ Ошибка: {e}", reply_markup=cancel_kb(f"loc_open:{data.get('location_id', 'menu:main')}"))

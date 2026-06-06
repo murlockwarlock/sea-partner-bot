@@ -2,9 +2,44 @@
 
 import pytest
 from datetime import date
+from types import SimpleNamespace
 
-from bot.handlers.partners import parse_date
+from bot.handlers.admin import _location_partner_order_text, _location_partners_list_page
+from bot.handlers.partners import _position_index, parse_date
 from bot.utils import parse_post_link, parse_user_link, is_admin, is_super_admin
+
+
+# ── partner positions ─────────────────────────────────────────
+
+def test_position_index_is_one_based():
+    assert _position_index("1") == 0
+    assert _position_index(" 3 ") == 2
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "text", ""])
+def test_position_index_rejects_invalid_values(value):
+    assert _position_index(value) is None
+
+
+def test_location_partner_lists_start_with_one():
+    partner = SimpleNamespace(
+        id=10,
+        username="@first",
+        display_name=None,
+        telegram_id=123,
+        is_active=True,
+        end_date=None,
+    )
+    rows = [(partner, SimpleNamespace())]
+    location = SimpleNamespace(emoji="📍", name="Тест")
+
+    order_text, total = _location_partner_order_text(rows, selected_partner_id=10)
+    list_text, total_pages = _location_partners_list_page(location, rows)
+
+    assert order_text.startswith("1.")
+    assert total == 1
+    assert "\n1. ✅" in list_text
+    assert total_pages == 1
 
 
 # ── parse_date ────────────────────────────────────────────────

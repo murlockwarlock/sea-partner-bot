@@ -151,7 +151,7 @@ def _paginate_lines_by_chars(items_with_idx: list[tuple[int, str]], header: str,
 
 def _location_partner_order_text(rows, selected_partner_id: int | None = None, limit: int = 3300) -> tuple[str, int]:
     items = []
-    for idx, (partner, _package) in enumerate(rows):
+    for idx, (partner, _package) in enumerate(rows, 1):
         marker = " 👈" if partner.id == selected_partner_id else ""
         items.append((idx, f"{idx}. {_partner_move_label(partner)}{marker}"))
     text = "\n".join(line for _, line in items) if items else "(нет партнёров)"
@@ -170,10 +170,10 @@ def _location_partner_order_text(rows, selected_partner_id: int | None = None, l
 
 
 def _location_partners_list_page(loc, rows, page: int = 0) -> tuple[str, int]:
-    """Страница списка «Все партнёры». Возвращает (text, total_pages). Индексы 0-based."""
+    """Страница списка «Все партнёры». Возвращает (text, total_pages). Номера с 1."""
     header = f"📍 <b>{loc.emoji} {loc.name}</b> — Все партнёры\n"
     items: list[tuple[int, str]] = []
-    for idx, (partner, _package) in enumerate(rows):
+    for idx, (partner, _package) in enumerate(rows, 1):
         status = "✅" if partner.is_active else "❌"
         days = ""
         if partner.end_date:
@@ -591,7 +591,7 @@ async def card_partner_move_ask(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_text(
             f"↕️ <b>Перемещение</b> {_partner_move_label(partner)}\n\n"
             f"Текущий порядок:\n{order_text}\n\n"
-            f"Введите новую позицию (0 = первый, {total - 1} = последний):",
+            f"Введите новую позицию (1 = первый, {total} = последний):",
             reply_markup=cancel_kb(f"card_partners:{loc_id}")
         )
     finally:
