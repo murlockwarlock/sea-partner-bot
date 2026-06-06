@@ -21,7 +21,7 @@ def main_menu_kb() -> InlineKeyboardMarkup:
 def settings_menu_kb(log_chat_enabled: bool = True,
                      notification_chat_enabled: bool = False) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(
-        text="📝 Изменить лог-чат" if log_chat_enabled else "🔔 Включить лог-чат",
+        text="📝 Лог-чат",
         callback_data="settings:log_chat",
     )]]
     if log_chat_enabled:
@@ -30,7 +30,7 @@ def settings_menu_kb(log_chat_enabled: bool = True,
             callback_data="settings:log_chat_disable",
         )])
     rows.append([InlineKeyboardButton(
-        text="🔔 Изменить уведомления" if notification_chat_enabled else "🔔 Включить уведомления",
+        text="🔔 Чат уведомлений",
         callback_data="settings:notification_chat",
     )])
     if notification_chat_enabled:
