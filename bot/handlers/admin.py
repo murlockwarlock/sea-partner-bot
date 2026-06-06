@@ -331,9 +331,7 @@ async def location_open(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пост не найден.", show_alert=True)
             return
         packages = crud.get_packages(db, loc_id)
-        all_posts = []
-        for pkg in packages:
-            all_posts.extend(crud.get_channel_posts(db, pkg.id))
+        all_posts = crud.get_location_channel_posts(db, loc_id)
         unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
         partners_total = sum(len(pkg.partners) for pkg in packages)
         partners_active = sum(sum(1 for p in pkg.partners if p.is_active) for pkg in packages)
@@ -380,9 +378,7 @@ async def card_posts(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пост не найден.", show_alert=True)
             return
         packages = crud.get_packages(db, loc_id)
-        all_posts = []
-        for pkg in packages:
-            all_posts.extend(crud.get_channel_posts(db, pkg.id))
+        all_posts = crud.get_location_channel_posts(db, loc_id)
         unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
         await callback.message.edit_text(
             f"📍 <b>{loc.emoji} {loc.name}</b> — Посты канала\n\n"
@@ -458,9 +454,7 @@ async def card_post_unbind(callback: CallbackQuery, state: FSMContext):
             f"🔌 [{admin_username or callback.from_user.id}] отвязал пост {format_post_ref(channel_id, message_id)} "
             f"от поста {loc_name} (из {unbound} пакетов)"
         )
-        all_posts = []
-        for p in packages:
-            all_posts.extend(crud.get_channel_posts(db, p.id))
+        all_posts = crud.get_location_channel_posts(db, loc_id)
         unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
         loc = crud.get_location(db, loc_id)
         await callback.message.edit_text(
@@ -786,11 +780,10 @@ async def card_info(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пост не найден.", show_alert=True)
             return
         packages = crud.get_packages(db, loc_id)
-        all_posts = []
+        all_posts = crud.get_location_channel_posts(db, loc_id)
         total_partners = 0
         active_partners = 0
         for pkg in packages:
-            all_posts.extend(crud.get_channel_posts(db, pkg.id))
             total_partners += len(pkg.partners)
             active_partners += sum(1 for p in pkg.partners if p.is_active)
         unique_posts = list({(cp.channel_id, cp.message_id): cp for cp in all_posts}.values())
@@ -927,15 +920,7 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
             db, package_id=pkg_id, location_id=target_location_id,
             admin_id=callback.from_user.id, admin_username=admin_username,
         )
-        crud.inherit_location_channel_posts(
-            db, package_id=pkg_id, location_id=target_location_id,
-            admin_id=callback.from_user.id, admin_username=admin_username,
-        )
         db.commit()
-        db.refresh(pkg)
-        channel_posts = crud.get_channel_posts(db, pkg.id)
-        if channel_posts:
-            await update_package_posts(pkg, channel_posts)
         await state.clear()
         await notify_log_chat(
             callback.bot,
@@ -1014,7 +999,6 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         return
 
     moved = 0
-    posts_added = 0
     admin_username = f"@{message.from_user.username}" if message.from_user.username else None
     for pkg in found_packages:
         if not crud.get_package_location(db, pkg.id, target_location_id):
@@ -1023,17 +1007,8 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
                 admin_id=message.from_user.id, admin_username=admin_username,
             )
             moved += 1
-        posts_added += len(crud.inherit_location_channel_posts(
-            db, package_id=pkg.id, location_id=target_location_id,
-            admin_id=message.from_user.id, admin_username=admin_username,
-        ))
 
     db.commit()
-    for pkg in found_packages:
-        db.refresh(pkg)
-        channel_posts = crud.get_channel_posts(db, pkg.id)
-        if channel_posts:
-            await update_package_posts(pkg, channel_posts)
     await state.clear()
 
     loc = crud.get_location(db, target_location_id)
@@ -1047,13 +1022,13 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         message.bot,
         f"📎 [{admin_username or message.from_user.id}] прикрепил пакеты к посту {loc_name}\n"
         f"Введено PG ID: <code>{', '.join(map(str, package_ids_raw))}</code>\n"
-        f"Найдено: {len(found_packages)}, перемещено: {moved}, привязок постов добавлено: {posts_added}"
+        f"Найдено: {len(found_packages)}, прикреплено: {moved}"
         + ("\n" + "\n".join(f"• {ref}" for ref in package_refs) if package_refs else "")
         + (f"\n⚠️ Не найдены: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else "")
     )
     await message.answer(
-        f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}, "
-        f"привязок постов добавлено: {posts_added}{missing_note}",
+        f"✅ Найдено пакетов: {len(found_packages)}, прикреплено: {moved}."
+        f"\nСсылка на Telegram-пост не менялась.{missing_note}",
         reply_markup=_location_packages_panel_kb(target_location_id, packages)
     )
 
@@ -1755,10 +1730,6 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
                     db, package_id=pkg.id, location_id=loc_to,
                     admin_id=admin_id, admin_username=admin_username,
                 )
-            crud.inherit_location_channel_posts(
-                db, package_id=pkg.id, location_id=loc_to,
-                admin_id=admin_id, admin_username=admin_username,
-            )
         crud.log(
             db, admin_id=admin_id, admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,

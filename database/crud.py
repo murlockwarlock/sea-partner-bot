@@ -538,6 +538,14 @@ def get_channel_posts(db: Session, package_id: int) -> list[ChannelPost]:
     return db.query(ChannelPost).filter(ChannelPost.package_id == package_id).all()
 
 
+def get_location_channel_posts(db: Session, location_id: int) -> list[ChannelPost]:
+    """Ссылки Telegram, вручную привязанные именно к выбранному посту."""
+    return (db.query(ChannelPost)
+            .filter(ChannelPost.location_id == location_id)
+            .order_by(ChannelPost.id)
+            .all())
+
+
 def get_channel_post_by_msg(db: Session, channel_id: str, message_id: int) -> Optional[ChannelPost]:
     return (db.query(ChannelPost)
             .filter(ChannelPost.channel_id == channel_id, ChannelPost.message_id == message_id)
@@ -549,51 +557,6 @@ def get_channel_posts_by_msg(db: Session, channel_id: str, message_id: int) -> l
             .filter(ChannelPost.channel_id == channel_id, ChannelPost.message_id == message_id)
             .order_by(ChannelPost.id.asc())
             .all())
-
-
-def inherit_location_channel_posts(db: Session, package_id: int, location_id: int,
-                                   admin_id: Optional[int] = None,
-                                   admin_username: Optional[str] = None) -> list[ChannelPost]:
-    """Bind a package to every Telegram post already used by its location."""
-    import json as _json
-
-    location_package_ids = [
-        row[0] for row in db.query(PackageLocation.package_id)
-        .filter(PackageLocation.location_id == location_id)
-        .all()
-    ]
-    source_posts = (
-        db.query(ChannelPost)
-        .filter(
-            ChannelPost.package_id.in_(location_package_ids),
-            ChannelPost.package_id != package_id,
-        )
-        .order_by(ChannelPost.id)
-        .all()
-    )
-    existing_keys = {
-        (post.channel_id, post.message_id)
-        for post in get_channel_posts(db, package_id)
-    }
-    inherited = []
-    seen = set()
-    for source in source_posts:
-        key = (source.channel_id, source.message_id)
-        if key in seen or key in existing_keys:
-            continue
-        seen.add(key)
-        inherited.append(add_channel_post(
-            db,
-            package_id=package_id,
-            location_id=location_id,
-            channel_id=source.channel_id,
-            message_id=source.message_id,
-            has_media=source.has_media,
-            album_message_ids=_json.loads(source.album_message_ids) if source.album_message_ids else None,
-            admin_id=admin_id,
-            admin_username=admin_username,
-        ))
-    return inherited
 
 
 def add_channel_post(db: Session, package_id: int, channel_id: str, message_id: int,

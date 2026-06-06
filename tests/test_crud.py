@@ -374,35 +374,21 @@ def test_get_channel_posts_by_msg_returns_all_bound_packages(db, location):
     assert [cp.package_id for cp in found] == [p1.id, p2.id]
 
 
-def test_inherit_location_channel_posts(db, location):
-    source = crud.create_package(db, location.id, "Источник")
-    target = crud.create_package(db, location.id, "Новый пакет")
-    crud.add_channel_post(db, source.id, "@chan", 999, location_id=location.id, has_media=True)
+def test_location_channel_posts_do_not_cross_shared_package(db, location):
+    from database.models import Location, PackageLocation
+
+    other = Location(name="Другой пост")
+    db.add(other)
+    db.flush()
+    shared = crud.create_package(db, location.id, "Общий пакет")
+    db.add(PackageLocation(package_id=shared.id, location_id=other.id, position=0))
+    crud.add_channel_post(
+        db, shared.id, "@chan", 999, location_id=location.id, has_media=True
+    )
     db.commit()
 
-    inherited = crud.inherit_location_channel_posts(db, target.id, location.id)
-    db.commit()
-
-    assert len(inherited) == 1
-    assert inherited[0].package_id == target.id
-    assert inherited[0].channel_id == "@chan"
-    assert inherited[0].message_id == 999
-    assert inherited[0].location_id == location.id
-    assert inherited[0].has_media is True
-
-
-def test_inherit_location_channel_posts_is_idempotent(db, location):
-    source = crud.create_package(db, location.id, "Источник")
-    target = crud.create_package(db, location.id, "Новый пакет")
-    crud.add_channel_post(db, source.id, "@chan", 999)
-    db.commit()
-
-    crud.inherit_location_channel_posts(db, target.id, location.id)
-    inherited_again = crud.inherit_location_channel_posts(db, target.id, location.id)
-    db.commit()
-
-    assert inherited_again == []
-    assert len(crud.get_channel_posts(db, target.id)) == 1
+    assert len(crud.get_location_channel_posts(db, location.id)) == 1
+    assert crud.get_location_channel_posts(db, other.id) == []
 
 
 def test_remove_channel_post(db, package):
