@@ -916,8 +916,15 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
             db, package_id=pkg_id, location_id=target_location_id,
             admin_id=callback.from_user.id, admin_username=admin_username,
         )
+        crud.inherit_location_channel_posts(
+            db, package_id=pkg_id, location_id=target_location_id,
+            admin_id=callback.from_user.id, admin_username=admin_username,
+        )
         db.commit()
         db.refresh(pkg)
+        channel_posts = crud.get_channel_posts(db, pkg.id)
+        if channel_posts:
+            await update_package_posts(pkg, channel_posts)
         await state.clear()
         await notify_log_chat(
             callback.bot,
@@ -996,6 +1003,7 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         return
 
     moved = 0
+    posts_added = 0
     admin_username = f"@{message.from_user.username}" if message.from_user.username else None
     for pkg in found_packages:
         if not crud.get_package_location(db, pkg.id, target_location_id):
@@ -1004,8 +1012,17 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
                 admin_id=message.from_user.id, admin_username=admin_username,
             )
             moved += 1
+        posts_added += len(crud.inherit_location_channel_posts(
+            db, package_id=pkg.id, location_id=target_location_id,
+            admin_id=message.from_user.id, admin_username=admin_username,
+        ))
 
     db.commit()
+    for pkg in found_packages:
+        db.refresh(pkg)
+        channel_posts = crud.get_channel_posts(db, pkg.id)
+        if channel_posts:
+            await update_package_posts(pkg, channel_posts)
     await state.clear()
 
     loc = crud.get_location(db, target_location_id)
@@ -1019,12 +1036,13 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
         message.bot,
         f"📎 [{admin_username or message.from_user.id}] прикрепил пакеты к посту {loc_name}\n"
         f"Введено PG ID: <code>{', '.join(map(str, package_ids_raw))}</code>\n"
-        f"Найдено: {len(found_packages)}, перемещено: {moved}"
+        f"Найдено: {len(found_packages)}, перемещено: {moved}, привязок постов добавлено: {posts_added}"
         + ("\n" + "\n".join(f"• {ref}" for ref in package_refs) if package_refs else "")
         + (f"\n⚠️ Не найдены: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else "")
     )
     await message.answer(
-        f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}{missing_note}",
+        f"✅ Привязано пакетов: {len(found_packages)}, перемещено: {moved}, "
+        f"привязок постов добавлено: {posts_added}{missing_note}",
         reply_markup=_location_packages_panel_kb(target_location_id, packages)
     )
 
@@ -1709,6 +1727,10 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
                     db, package_id=pkg.id, location_id=loc_to,
                     admin_id=admin_id, admin_username=admin_username,
                 )
+            crud.inherit_location_channel_posts(
+                db, package_id=pkg.id, location_id=loc_to,
+                admin_id=admin_id, admin_username=admin_username,
+            )
         crud.log(
             db, admin_id=admin_id, admin_username=admin_username,
             entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
@@ -1717,6 +1739,9 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
         )
         db.commit()
         db.refresh(pkg)
+        channel_posts = crud.get_channel_posts(db, pkg.id)
+        if channel_posts:
+            await update_package_posts(pkg, channel_posts)
         loc_label = "Без поста"
         if loc_to:
             loc = crud.get_location(db, loc_to)

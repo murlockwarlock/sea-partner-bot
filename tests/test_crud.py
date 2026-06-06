@@ -342,6 +342,36 @@ def test_get_channel_posts_by_msg_returns_all_bound_packages(db, location):
     assert [cp.package_id for cp in found] == [p1.id, p2.id]
 
 
+def test_inherit_location_channel_posts(db, location):
+    source = crud.create_package(db, location.id, "Источник")
+    target = crud.create_package(db, location.id, "Новый пакет")
+    crud.add_channel_post(db, source.id, "@chan", 999, has_media=True)
+    db.commit()
+
+    inherited = crud.inherit_location_channel_posts(db, target.id, location.id)
+    db.commit()
+
+    assert len(inherited) == 1
+    assert inherited[0].package_id == target.id
+    assert inherited[0].channel_id == "@chan"
+    assert inherited[0].message_id == 999
+    assert inherited[0].has_media is True
+
+
+def test_inherit_location_channel_posts_is_idempotent(db, location):
+    source = crud.create_package(db, location.id, "Источник")
+    target = crud.create_package(db, location.id, "Новый пакет")
+    crud.add_channel_post(db, source.id, "@chan", 999)
+    db.commit()
+
+    crud.inherit_location_channel_posts(db, target.id, location.id)
+    inherited_again = crud.inherit_location_channel_posts(db, target.id, location.id)
+    db.commit()
+
+    assert inherited_again == []
+    assert len(crud.get_channel_posts(db, target.id)) == 1
+
+
 def test_remove_channel_post(db, package):
     cp = crud.add_channel_post(db, package.id, "@chan", 1)
     db.commit()
