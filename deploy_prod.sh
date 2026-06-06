@@ -6,6 +6,7 @@ PROD_USER="${PROD_USER:-root}"
 PROD_PATH="${PROD_PATH:-/root/sea-partner-bot}"
 PYTHON_BIN="${PYTHON_BIN:-$PROD_PATH/.venv/bin/python}"
 SERVICE_NAME="${SERVICE_NAME:-sea-partner-bot}"
+SERVICE_NAMES="${SERVICE_NAMES:-sea-partner-bot sea-partner-bot@thailand}"
 SSH_CMD="${SSH_CMD:-ssh}"
 
 RUNTIME_FILES=(
@@ -22,6 +23,7 @@ RUNTIME_DIRS=(
 
 RSYNC_PROTECT=(
   "--exclude=.env"
+  "--exclude=.env.*"
   "--exclude=.venv/"
   "--exclude=venv/"
   "--exclude=*.db"
@@ -75,6 +77,7 @@ fi
 
 unexpected=\$(find . -maxdepth 1 -mindepth 1 \\
   ! -name '.env' \\
+  ! -name '.env.*' \\
   ! -name '.venv' \\
   ! -name 'venv' \\
   ! -name 'main.py' \\
@@ -125,6 +128,28 @@ if [ -n "\$post_compile_banned" ]; then
   exit 1
 fi
 
+cat > "/etc/systemd/system/sea-partner-bot@.service" <<UNIT
+[Unit]
+Description=SEA Partner Bot (%i)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=$PROD_PATH
+EnvironmentFile=$PROD_PATH/.env.%i
+ExecStart=$PYTHON_BIN $PROD_PATH/main.py
+Restart=always
+RestartSec=5
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONIOENCODING=utf-8
+Environment=LANG=C.UTF-8
+Environment=LC_ALL=C.UTF-8
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
 mkdir -p "/etc/systemd/system/$SERVICE_NAME.service.d"
 cat > "/etc/systemd/system/$SERVICE_NAME.service.d/10-no-bytecode.conf" <<'UNIT'
 [Service]
@@ -134,7 +159,11 @@ Environment=LANG=C.UTF-8
 Environment=LC_ALL=C.UTF-8
 UNIT
 systemctl daemon-reload
-systemctl restart "$SERVICE_NAME"
+for service in $SERVICE_NAMES; do
+  if systemctl cat "\$service.service" >/dev/null 2>&1; then
+    systemctl restart "\$service.service"
+  fi
+done
 sleep 3
 
 find . \\
@@ -157,5 +186,9 @@ if [ -n "\$final_banned" ]; then
   exit 1
 fi
 
-systemctl is-active "$SERVICE_NAME"
+for service in $SERVICE_NAMES; do
+  if systemctl cat "\$service.service" >/dev/null 2>&1; then
+    systemctl is-active "\$service.service"
+  fi
+done
 REMOTE

@@ -12,14 +12,14 @@ from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import BotCommand
 from aiogram.client.session.aiohttp import AiohttpSession
 
-from config import BOT_TOKEN, PROXY_URL
+from config import BOT_TOKEN, INSTANCE_NAME, PROXY_URL
 from database.models import init_db
 from scheduler.tasks import start_scheduler
 from bot.handlers import menu, partners, admin, admins, media, history, accounts
 
 # ── Настройка логирования (файл + консоль) ─────────────────────────
 LOGS_DIR = 'logs'
-LOG_FILE = 'sea_partner_bot.log'
+LOG_FILE = os.getenv("LOG_FILE", f"sea_partner_bot_{INSTANCE_NAME}.log")
 
 if not os.path.exists(LOGS_DIR):
     os.makedirs(LOGS_DIR)
@@ -48,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 async def main():
     init_db()
-    logger.info("✅ БД инициализирована.")
+    logger.info(f"✅ БД инициализирована ({INSTANCE_NAME}).")
 
     if PROXY_URL:
         session = AiohttpSession(proxy=PROXY_URL)
@@ -106,7 +106,7 @@ async def main():
             await asyncio.wait_for(bot.delete_webhook(drop_pending_updates=True), timeout=10)
         except Exception as e:
             logger.warning(f"Не удалось быстро удалить webhook, продолжаю polling: {e}")
-        logger.info("🤖 Бот запущен (Long Polling)...")
+        logger.info(f"🤖 Бот запущен (Long Polling, {INSTANCE_NAME})...")
         await dp.start_polling(bot)
     finally:
         await bot.session.close()

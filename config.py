@@ -3,6 +3,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Instance
+INSTANCE_NAME = os.getenv("INSTANCE_NAME", "vietnam")
+
 # Telegram Bot
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 
