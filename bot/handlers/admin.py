@@ -657,9 +657,15 @@ async def card_partner_appearance_start(callback: CallbackQuery, state: FSMConte
     loc_id = int(callback.data.split(":")[1])
     db = SessionLocal()
     try:
-        packages = crud.get_packages(db, loc_id)
+        packages = [
+            package for package in crud.get_packages(db, loc_id)
+            if crud.get_partners(db, package.id)
+        ]
     finally:
         db.close()
+    if not packages:
+        await callback.answer("В этом посте нет партнёров.", show_alert=True)
+        return
     await state.update_data(location_id=loc_id)
     await state.set_state(PartnerAppearance.choose_package)
     await callback.message.edit_text(

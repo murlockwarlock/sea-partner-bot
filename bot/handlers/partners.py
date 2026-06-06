@@ -30,6 +30,10 @@ CUSTOM_EMOJI_RE = re.compile(
 )
 
 
+def _packages_with_partners(db, packages):
+    return [package for package in packages if crud.get_partners(db, package.id)]
+
+
 def _package_context(package, posts=None) -> str:
     if not package:
         return "📦 <b>Пакет:</b> не найден"
@@ -483,7 +487,11 @@ async def partner_appearance_location(callback: CallbackQuery, state: FSMContext
         crud.get_packages_no_location(db)
         if location_id == 0 else crud.get_packages(db, location_id)
     )
+    packages = _packages_with_partners(db, packages)
     db.close()
+    if not packages:
+        await callback.answer("В этом посте нет партнёров.", show_alert=True)
+        return
     await state.update_data(location_id=location_id)
     await state.set_state(PartnerAppearance.choose_package)
     await callback.message.edit_text(
@@ -499,6 +507,9 @@ async def partner_appearance_package(callback: CallbackQuery, state: FSMContext)
     db = SessionLocal()
     partners = crud.get_partners(db, package_id)
     db.close()
+    if not partners:
+        await callback.answer("В этом пакете нет партнёров.", show_alert=True)
+        return
     await state.update_data(package_id=package_id)
     await state.set_state(PartnerAppearance.choose_partner)
     await callback.message.edit_text(
