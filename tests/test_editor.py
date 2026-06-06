@@ -206,6 +206,34 @@ def test_format_partner_line_no_username_with_id():
     assert "01.2026" in line
 
 
+# ── date format: only MM.YYYY in posts ────────────────────────
+
+def test_format_partner_line_drops_day_for_mid_month():
+    """Любой день месяца → в пост идёт только MM.YYYY, день убирается."""
+    p = make_partner("@u1", 1, date(2025, 5, 17))
+    line = format_partner_line(p)
+    assert "05.2025" in line
+    assert "17.05.2025" not in line
+    assert "17" not in line  # ни в каком виде
+
+
+def test_format_partner_line_drops_day_for_end_of_month():
+    p = make_partner("@u1", 1, date(2026, 4, 30))
+    line = format_partner_line(p)
+    assert "04.2026" in line
+    assert "30.04.2026" not in line
+    assert "30" not in line
+
+
+def test_format_partner_line_keeps_first_of_month_as_mm_yyyy():
+    """Раньше 1-е число месяца сжималось в MM.YYYY — поведение должно
+    остаться идентичным и для остальных дней (только MM.YYYY)."""
+    p = make_partner("@u1", 1, date(2025, 3, 1))
+    line = format_partner_line(p)
+    assert "03.2025" in line
+    assert "01.03.2025" not in line
+
+
 # ── spacing: no blank above partners, blank above footer ──────
 
 def test_build_post_text_no_blank_between_header_and_partners():

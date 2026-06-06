@@ -87,9 +87,7 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
         username = f"@{raw_username}"
     else:
         username = ""
-    date_str = (partner.start_date.strftime("%d.%m.%Y")
-                if partner.start_date.day != 1
-                else partner.start_date.strftime("%m.%Y"))
+    date_str = partner.start_date.strftime("%m.%Y")
 
     if template is None:
         template = DEFAULT_PARTNER_TEMPLATE
