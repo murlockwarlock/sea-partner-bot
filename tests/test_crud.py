@@ -155,8 +155,8 @@ def test_notification_admins_location_with_no_admin_falls_back_to_package(db):
     assert crud.get_package_notification_admin_ids(db, pkg.id) == [999]
 
 
-def test_notification_admins_location_admin_takes_precedence_over_package(db):
-    """Если у поста есть админ, пакетный НЕ добавляется как дубль."""
+def test_notification_recipients_include_location_and_package(db):
+    """Получатели поста и пакета получают уведомление независимо."""
     from database.models import Package, PackageLocation, Location
 
     loc = Location(name="A", notification_admin_id=111)
@@ -168,7 +168,7 @@ def test_notification_admins_location_admin_takes_precedence_over_package(db):
     db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
     db.commit()
 
-    assert crud.get_package_notification_admin_ids(db, pkg.id) == [111]
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == [111, 999]
 
 
 def test_notification_admins_no_links_no_admin(db):
@@ -177,6 +177,16 @@ def test_notification_admins_no_links_no_admin(db):
     pkg = Package(name="X")
     db.add(pkg)
     db.commit()
+    assert crud.get_package_notification_admin_ids(db, pkg.id) == []
+
+
+def test_notification_recipient_ignored_for_unlinked_package(db):
+    from database.models import Package
+
+    pkg = Package(name="X", notification_admin_id=-100123)
+    db.add(pkg)
+    db.commit()
+
     assert crud.get_package_notification_admin_ids(db, pkg.id) == []
 
 

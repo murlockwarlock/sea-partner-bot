@@ -20,6 +20,7 @@ class UpdateStartDate(StatesGroup):
 
 class BotSettings(StatesGroup):
     enter_log_chat = State()
+    enter_notification_chat = State()
 
 
 class MovePartner(StatesGroup):

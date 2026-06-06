@@ -73,29 +73,48 @@ async def admin_only_cb(callback: CallbackQuery, db=None) -> bool:
 
 # ── Уведомления в лог-чат ────────────────────────────────────
 
-async def notify_log_chat(bot: Bot, message: str):
-    """Отправляет уведомление в канал/группу для логов."""
+def _get_configured_chat(setting_key: str, fallback=None):
     from database import crud
     from database.models import SessionLocal
 
     db = SessionLocal()
     try:
-        configured = crud.get_setting(db, "log_chat_id")
+        configured = crud.get_setting(db, setting_key)
     finally:
         db.close()
 
-    target = LOG_CHAT_ID if configured is None else configured
+    target = fallback if configured is None else configured
     if isinstance(target, str):
         target = target.strip()
         if target.lstrip("-").isdigit():
             target = int(target)
+    return target or None
+
+
+async def _send_configured_chat(bot: Bot, message: str, setting_key: str,
+                                fallback=None, label: str = "configured chat"):
+    target = _get_configured_chat(setting_key, fallback)
 
     if target:
         try:
             await bot.send_message(chat_id=target, text=message)
         except Exception as e:
             import logging
-            logging.getLogger(__name__).error(f"Failed to send log message to {target}: {e}")
+            logging.getLogger(__name__).error(f"Failed to send {label} message to {target}: {e}")
+
+
+async def notify_log_chat(bot: Bot, message: str):
+    """Отправляет действия и ошибки в лог-чат."""
+    await _send_configured_chat(
+        bot, message, "log_chat_id", fallback=LOG_CHAT_ID, label="log chat"
+    )
+
+
+async def notify_notification_chat(bot: Bot, message: str):
+    """Отправляет только уведомления об истекающих сегодня пакетах."""
+    await _send_configured_chat(
+        bot, message, "notification_chat_id", label="notification chat"
+    )
 
 
 # ── Парсинг ссылок на посты ───────────────────────────────────

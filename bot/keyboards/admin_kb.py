@@ -18,7 +18,8 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def settings_menu_kb(log_chat_enabled: bool = True) -> InlineKeyboardMarkup:
+def settings_menu_kb(log_chat_enabled: bool = True,
+                     notification_chat_enabled: bool = False) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(
         text="📝 Изменить лог-чат" if log_chat_enabled else "🔔 Включить лог-чат",
         callback_data="settings:log_chat",
@@ -27,6 +28,15 @@ def settings_menu_kb(log_chat_enabled: bool = True) -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(
             text="🔕 Отключить лог-чат",
             callback_data="settings:log_chat_disable",
+        )])
+    rows.append([InlineKeyboardButton(
+        text="🔔 Изменить уведомления" if notification_chat_enabled else "🔔 Включить уведомления",
+        callback_data="settings:notification_chat",
+    )])
+    if notification_chat_enabled:
+        rows.append([InlineKeyboardButton(
+            text="🔕 Отключить уведомления",
+            callback_data="settings:notification_chat_disable",
         )])
     rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -59,7 +69,7 @@ def packages_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="➕ Добавить пакет", callback_data="package:add")],
         [InlineKeyboardButton(text="📋 Список пакетов", callback_data="package:list")],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data="package:edit_template")],
-        [InlineKeyboardButton(text="🔔 Назначить админа", callback_data="package:set_admin")],
+        [InlineKeyboardButton(text="🔔 Уведомления", callback_data="package:set_admin")],
         [InlineKeyboardButton(text="↕️ Изменить пост пакета", callback_data="package:move")],
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data="package:delete")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
@@ -119,7 +129,7 @@ def location_card_kb(loc_id: int, packages_count: int, posts_count: int,
         )],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"card_template:{loc_id}")],
         [InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"card_preview:{loc_id}")],
-        [InlineKeyboardButton(text="🔔 Назначить админа", callback_data=f"card_admin:{loc_id}")],
+        [InlineKeyboardButton(text="🔔 Уведомления", callback_data=f"card_admin:{loc_id}")],
         [InlineKeyboardButton(text="🗑 Удалить пост", callback_data=f"card_delete:{loc_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к постам", callback_data="location:list")],
     ])

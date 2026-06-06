@@ -201,21 +201,25 @@ async def menu_history(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-def _log_chat_status(db) -> tuple[str, bool]:
-    configured = crud.get_setting(db, "log_chat_id")
+def _chat_status(db, key: str, fallback=None) -> tuple[str, bool]:
+    configured = crud.get_setting(db, key)
     if configured == "":
         current = "отключён"
         enabled = False
     elif configured is not None:
         current = f"<code>{configured}</code>"
         enabled = True
-    elif LOG_CHAT_ID:
-        current = f"<code>{LOG_CHAT_ID}</code> (из конфигурации)"
+    elif fallback:
+        current = f"<code>{fallback}</code> (из конфигурации)"
         enabled = True
     else:
         current = "не настроен"
         enabled = False
-    return f"⚙️ <b>Настройки</b>\n\nЛог-чат: {current}", enabled
+    return current, enabled
+
+
+def _chat_enabled(db, key: str, fallback=None) -> bool:
+    return _chat_status(db, key, fallback)[1]
 
 
 @router.callback_query(F.data == "menu:settings")
@@ -225,9 +229,18 @@ async def menu_settings(callback: CallbackQuery, state: FSMContext):
         db.close()
         return
     await state.clear()
-    text, enabled = _log_chat_status(db)
+    log_status, log_enabled = _chat_status(db, "log_chat_id", LOG_CHAT_ID)
+    notification_status, notification_enabled = _chat_status(db, "notification_chat_id")
     db.close()
-    await callback.message.edit_text(text, reply_markup=settings_menu_kb(enabled))
+    text = (
+        "⚙️ <b>Настройки</b>\n\n"
+        f"📝 Лог-чат: {log_status}\n"
+        f"🔔 Уведомления об истечении: {notification_status}"
+    )
+    await callback.message.edit_text(
+        text,
+        reply_markup=settings_menu_kb(log_enabled, notification_enabled),
+    )
     await callback.answer()
 
 
@@ -273,7 +286,9 @@ async def log_chat_save(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(
             f"✅ Лог-чат сохранён: <code>{value}</code>",
-            reply_markup=settings_menu_kb(True),
+            reply_markup=settings_menu_kb(
+                True, _chat_enabled(db, "notification_chat_id")
+            ),
         )
     except Exception as exc:
         db.rollback()
@@ -292,14 +307,91 @@ async def log_chat_disable(callback: CallbackQuery, state: FSMContext):
         db.close()
         return
     crud.set_setting(db, "log_chat_id", "")
+    notification_enabled = _chat_enabled(db, "notification_chat_id")
     db.commit()
     db.close()
     await state.clear()
     await callback.message.edit_text(
         "⚙️ <b>Настройки</b>\n\nЛог-чат: отключён",
-        reply_markup=settings_menu_kb(False),
+        reply_markup=settings_menu_kb(False, notification_enabled),
     )
     await callback.answer("Лог-чат отключён")
+
+
+@router.callback_query(F.data == "settings:notification_chat")
+async def notification_chat_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(BotSettings.enter_notification_chat)
+    await callback.message.edit_text(
+        "🔔 Отправьте ID чата уведомлений, например <code>-1001234567890</code>, "
+        "или публичный username <code>@channel</code>.\n\n"
+        "Сюда будут приходить только уведомления о пакетах, истекающих сегодня.",
+        reply_markup=cancel_kb("menu:settings"),
+    )
+    await callback.answer()
+
+
+@router.message(BotSettings.enter_notification_chat)
+async def notification_chat_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    value = (message.text or "").strip()
+    if not LOG_CHAT_RE.fullmatch(value):
+        db.close()
+        await message.answer(
+            "❌ Нужен числовой ID чата или <code>@username</code>:",
+            reply_markup=cancel_kb("menu:settings"),
+        )
+        return
+    target = int(value) if value.lstrip("-").isdigit() else value
+    try:
+        await message.bot.send_message(
+            target,
+            "✅ Этот чат подключён для уведомлений о пакетах, истекающих сегодня.",
+        )
+        crud.set_setting(db, "notification_chat_id", value)
+        db.commit()
+        await state.clear()
+        await message.answer(
+            f"✅ Чат уведомлений сохранён: <code>{value}</code>",
+            reply_markup=settings_menu_kb(
+                _chat_enabled(db, "log_chat_id", LOG_CHAT_ID), True
+            ),
+        )
+    except Exception as exc:
+        db.rollback()
+        await message.answer(
+            f"❌ Не удалось отправить тестовое сообщение: {exc}",
+            reply_markup=cancel_kb("menu:settings"),
+        )
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data == "settings:notification_chat_disable")
+async def notification_chat_disable(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    crud.set_setting(db, "notification_chat_id", "")
+    log_enabled = _chat_enabled(db, "log_chat_id", LOG_CHAT_ID)
+    db.commit()
+    db.close()
+    await state.clear()
+    await callback.message.edit_text(
+        "⚙️ <b>Настройки</b>\n\n"
+        f"📝 Лог-чат: {'включён' if log_enabled else 'отключён'}\n"
+        "🔔 Уведомления об истечении: отключены",
+        reply_markup=settings_menu_kb(log_enabled, False),
+    )
+    await callback.answer("Уведомления отключены")
 
 
 @router.callback_query(lambda c: c.data == "menu:find")

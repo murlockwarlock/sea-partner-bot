@@ -94,7 +94,7 @@ def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboar
             InlineKeyboardButton(text="ℹ️ Посты", callback_data=f"pkgact:posts:{package_id}"),
         ],
         [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"pkgact:template:{package_id}")],
-        [InlineKeyboardButton(text="🔔 Админ уведомлений", callback_data=f"pkgact:admin:{package_id}")],
+        [InlineKeyboardButton(text="🔔 Уведомления", callback_data=f"pkgact:admin:{package_id}")],
         [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data=f"pkgact:delete:{package_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к пакетам", callback_data=loc_back)],
     ])
@@ -700,8 +700,8 @@ async def card_admin(callback: CallbackQuery, state: FSMContext):
         current = f"<code>{loc.notification_admin_id}</code>" if loc.notification_admin_id else "не назначен"
         await callback.message.edit_text(
             f"🔔 <b>{loc.emoji} {loc.name}</b>\n\n"
-            f"Текущий админ: {current}\n\n"
-            "Отправьте Telegram ID нового админа:",
+            f"Текущий получатель: {current}\n\n"
+            "Отправьте ID пользователя, группы или канала либо <code>0</code>, чтобы убрать:",
             reply_markup=cancel_kb(f"loc_open:{loc_id}")
         )
     finally:
@@ -717,11 +717,12 @@ async def card_admin_save(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     loc_id = data.get("location_id")
-    admin_id_to_set = int(message.text.strip()) if message.text.strip().isdigit() else None
-    if not admin_id_to_set:
-        await message.answer("❌ Введите число:", reply_markup=cancel_kb(f"loc_open:{loc_id}"))
+    text = message.text.strip()
+    if not text.lstrip("-").isdigit():
+        await message.answer("❌ Введите числовой ID:", reply_markup=cancel_kb(f"loc_open:{loc_id}"))
         db.close()
         return
+    admin_id_to_set = int(text) or None
     loc = crud.get_location(db, loc_id)
     if not loc:
         db.close()
@@ -730,8 +731,9 @@ async def card_admin_save(message: Message, state: FSMContext):
     loc.notification_admin_id = admin_id_to_set
     db.commit()
     await state.clear()
+    status = f"<code>{admin_id_to_set}</code>" if admin_id_to_set else "удалён"
     await message.answer(
-        f"✅ Админ уведомлений для <b>{loc.name}</b>: <code>{admin_id_to_set}</code>",
+        f"✅ Получатель уведомлений для <b>{loc.name}</b>: {status}",
         reply_markup=cancel_kb(f"loc_open:{loc_id}")
     )
     db.close()
@@ -803,7 +805,7 @@ async def card_info(callback: CallbackQuery, state: FSMContext):
             f"📦 Пакетов: <b>{len(packages)}</b>\n"
             f"👥 Партнёров: <b>{active_partners}</b> активных / <b>{total_partners}</b> всего\n"
             f"📌 Постов канала: <b>{len(unique_posts)}</b>\n"
-            f"🔔 Админ: {admin}\n\n"
+            f"🔔 Уведомления: {admin}\n\n"
             f"📝 Шапка: <i>{header}</i>\n"
             f"📝 Подвал: <i>{footer}</i>",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -1138,7 +1140,7 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{len(partners)}</b> всего\n"
             f"📌 Постов: <b>{len(posts)}</b>\n"
             f"🖼 Медиа: <b>{len(pkg.media)}</b>\n"
-            f"🔔 Админ: <code>{pkg.notification_admin_id or 'не назначен'}</code>",
+            f"🔔 Уведомления: <code>{pkg.notification_admin_id or 'не назначен'}</code>",
             reply_markup=_package_panel_kb(pkg_id, cur_loc)
         )
     finally:
@@ -1975,9 +1977,9 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             await state.update_data(admin_back_package_id=pkg_id)
             await state.set_state(SetPackageAdmin.enter_admin_id)
             await callback.message.edit_text(
-                f"🔔 <b>Админ уведомлений</b>\nПакет: {format_package_ref(pkg)}\n\n"
+                f"🔔 <b>Уведомления об истечении</b>\nПакет: {format_package_ref(pkg)}\n\n"
                 f"Сейчас: <code>{pkg.notification_admin_id or 'не назначен'}</code>\n\n"
-                "Введите Telegram ID нового администратора или <code>0</code>, чтобы убрать:",
+                "Введите ID пользователя, группы или канала либо <code>0</code>, чтобы убрать:",
                 reply_markup=cancel_kb(f"pkg_panel:{pkg_id}")
             )
             await callback.answer()
@@ -2787,7 +2789,7 @@ async def refresh_all_posts(callback: CallbackQuery):
         result_text = "\n".join(lines)
     await callback.message.edit_text(result_text, reply_markup=main_menu_kb())
 
-# ── Установка администратора для уведомлений (Пакет) ──────────
+# ── Получатель уведомлений об истечении (Пакет) ───────────────
 
 @router.callback_query(F.data == "package:set_admin")
 async def package_set_admin_start(callback: CallbackQuery, state: FSMContext):
@@ -2834,8 +2836,8 @@ async def package_set_admin_package(callback: CallbackQuery, state: FSMContext):
         current = f"<b>{pkg.notification_admin_id}</b>" if pkg.notification_admin_id else "не назначен"
         
         await callback.message.edit_text(
-            f"Текущий ответственный админ для '{pkg.name}': {current}\n\n"
-            f"Введите Telegram ID (число) нового администратора, или напишите 0, чтобы удалить его:",
+            f"Текущий получатель уведомлений для '{pkg.name}': {current}\n\n"
+            f"Введите ID пользователя, группы или канала либо 0, чтобы удалить:",
             reply_markup=cancel_kb("back:set_adm:package")
         )
     finally:
@@ -2850,8 +2852,8 @@ async def package_set_admin_enter(message: Message, state: FSMContext):
         return
     
     text = message.text.strip()
-    if not text.isdigit() and text != "0":
-        await message.answer("Пожалуйста, введите корректный Telegram ID (число).", reply_markup=cancel_kb("back:set_adm:package"))
+    if not text.lstrip("-").isdigit():
+        await message.answer("Пожалуйста, введите числовой Telegram ID.", reply_markup=cancel_kb("back:set_adm:package"))
         db.close()
         return
         
@@ -2880,16 +2882,16 @@ async def package_set_admin_enter(message: Message, state: FSMContext):
         if admin_id_to_set:
             await notify_log_chat(
                 message.bot,
-                f"🔔 [{admin_username or admin_id}] назначил администратора {admin_id_to_set}\n"
+                f"🔔 [{admin_username or admin_id}] назначил получателя уведомлений {admin_id_to_set}\n"
                 f"Пакет: {format_package_ref(pkg, location)}"
             )
-            await message.answer(f"✅ Для пакета '{pkg.name}' установлен администратор с ID {admin_id_to_set}.", reply_markup=reply_markup)
+            await message.answer(f"✅ Для пакета '{pkg.name}' установлен получатель {admin_id_to_set}.", reply_markup=reply_markup)
         else:
             await notify_log_chat(
                 message.bot,
-                f"🔔 [{admin_username or admin_id}] убрал администратора\n"
+                f"🔔 [{admin_username or admin_id}] убрал получателя уведомлений\n"
                 f"Пакет: {format_package_ref(pkg, location)}"
             )
-            await message.answer(f"✅ Для пакета '{pkg.name}' удален ответственный администратор.", reply_markup=reply_markup)
+            await message.answer(f"✅ Для пакета '{pkg.name}' получатель уведомлений удалён.", reply_markup=reply_markup)
     finally:
         db.close()

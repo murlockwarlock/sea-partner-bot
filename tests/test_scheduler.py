@@ -208,8 +208,8 @@ async def test_send_to_package_admins_noop_when_nothing_set(db, location, packag
 
 
 @pytest.mark.asyncio
-async def test_deactivation_notification_fanout_to_all_admins(db, location, package):
-    """check_and_update_partners шлёт деактивацию ВСЕМ админам пакета (m2m)."""
+async def test_deactivation_goes_to_log_only(db, location, package):
+    """Автоматическое отключение не уходит получателям уведомлений пакета."""
     from database.models import Location, PackageLocation
     from scheduler import tasks
 
@@ -231,6 +231,4 @@ async def test_deactivation_notification_fanout_to_all_admins(db, location, pack
         m_update.return_value = []
         await tasks.check_and_update_partners(bot=bot)
 
-    sent_ids = {call.kwargs["chat_id"] for call in bot.send_message.await_args_list}
-    assert 111 in sent_ids
-    assert 222 in sent_ids
+    bot.send_message.assert_not_called()

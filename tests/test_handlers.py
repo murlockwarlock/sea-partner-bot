@@ -9,8 +9,10 @@ from bot.handlers.admin import (
     _location_partner_order_text,
     _location_partners_list_page,
 )
+from bot.handlers.menu import _chat_status
 from bot.handlers.partners import _find_partner_by_id, _position_index, parse_date
 from bot.utils import format_package_ref, parse_post_link, parse_user_link, is_admin, is_super_admin
+from database import crud
 
 
 # ── partner positions ─────────────────────────────────────────
@@ -88,6 +90,12 @@ def test_format_package_ref_uses_explicit_location():
 def test_format_package_ref_does_not_claim_package_has_no_post():
     package = SimpleNamespace(name="Пакет", emoji="🏠", source_pg_id=31, id=1)
     assert format_package_ref(package) == "🏠 Пакет (ID 31)"
+
+
+def test_disabled_chat_setting_overrides_config_fallback(db):
+    crud.set_setting(db, "log_chat_id", "")
+    db.commit()
+    assert _chat_status(db, "log_chat_id", -100123) == ("отключён", False)
 
 
 # ── parse_date ────────────────────────────────────────────────
