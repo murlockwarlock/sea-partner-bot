@@ -18,12 +18,18 @@ def main_menu_kb() -> InlineKeyboardMarkup:
     ])
 
 
-def settings_menu_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📝 Настроить лог-чат", callback_data="settings:log_chat")],
-        [InlineKeyboardButton(text="🔕 Отключить лог-чат", callback_data="settings:log_chat_disable")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
-    ])
+def settings_menu_kb(log_chat_enabled: bool = True) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(
+        text="📝 Изменить лог-чат" if log_chat_enabled else "🔔 Включить лог-чат",
+        callback_data="settings:log_chat",
+    )]]
+    if log_chat_enabled:
+        rows.append([InlineKeyboardButton(
+            text="🔕 Отключить лог-чат",
+            callback_data="settings:log_chat_disable",
+        )])
+    rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ── Подменю ───────────────────────────────────────────────────

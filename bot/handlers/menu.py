@@ -201,17 +201,21 @@ async def menu_history(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-def _log_chat_text(db) -> str:
+def _log_chat_status(db) -> tuple[str, bool]:
     configured = crud.get_setting(db, "log_chat_id")
     if configured == "":
         current = "отключён"
+        enabled = False
     elif configured is not None:
         current = f"<code>{configured}</code>"
+        enabled = True
     elif LOG_CHAT_ID:
         current = f"<code>{LOG_CHAT_ID}</code> (из конфигурации)"
+        enabled = True
     else:
         current = "не настроен"
-    return f"⚙️ <b>Настройки</b>\n\nЛог-чат: {current}"
+        enabled = False
+    return f"⚙️ <b>Настройки</b>\n\nЛог-чат: {current}", enabled
 
 
 @router.callback_query(F.data == "menu:settings")
@@ -221,9 +225,9 @@ async def menu_settings(callback: CallbackQuery, state: FSMContext):
         db.close()
         return
     await state.clear()
-    text = _log_chat_text(db)
+    text, enabled = _log_chat_status(db)
     db.close()
-    await callback.message.edit_text(text, reply_markup=settings_menu_kb())
+    await callback.message.edit_text(text, reply_markup=settings_menu_kb(enabled))
     await callback.answer()
 
 
@@ -269,7 +273,7 @@ async def log_chat_save(message: Message, state: FSMContext):
         await state.clear()
         await message.answer(
             f"✅ Лог-чат сохранён: <code>{value}</code>",
-            reply_markup=settings_menu_kb(),
+            reply_markup=settings_menu_kb(True),
         )
     except Exception as exc:
         db.rollback()
@@ -293,7 +297,7 @@ async def log_chat_disable(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text(
         "⚙️ <b>Настройки</b>\n\nЛог-чат: отключён",
-        reply_markup=settings_menu_kb(),
+        reply_markup=settings_menu_kb(False),
     )
     await callback.answer("Лог-чат отключён")
 
