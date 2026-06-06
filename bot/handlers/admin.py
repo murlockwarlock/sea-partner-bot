@@ -126,6 +126,13 @@ def _flat_location_partner_rows(db, location_id: int):
     return sorted(rows, key=lambda item: (item[0].position, item[0].id))
 
 
+def _active_location_partners(db, location_id: int):
+    return sorted(
+        (partner for partner in crud.get_partners_in_location(db, location_id) if partner.is_active),
+        key=lambda partner: (partner.position, partner.id),
+    )
+
+
 def _paginate_lines_by_chars(items_with_idx: list[tuple[int, str]], header: str, page: int, per_page_chars: int = 3800):
     """Разбивает список (idx, line) на страницы по длине текста. Возвращает (page_lines, total_pages)."""
     pages: list[list[tuple[int, str]]] = []
@@ -1524,9 +1531,7 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
                 partner_line_template = temp_partner
                 name = loc.name
                 id = None
-                partners = []
-                for pkg in loc.packages:
-                    partners.extend([p for p in pkg.partners if p.is_active])
+                partners = _active_location_partners(db, loc_id)
 
             preview_text = build_post_text(TempObj(), TempObj.partners, for_aiogram=True)
         else:
@@ -1570,6 +1575,7 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
     new_text = data["new_text"]
 
     db = SessionLocal()
+    callback_answered = False
     try:
         part_label = {"header": "шапку", "footer": "подвал", "partner_template": "формат партнёра"}.get(part, part)
         if loc_id:
@@ -1597,6 +1603,20 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                     [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
                 ])
             )
+            await callback.answer()
+            callback_answered = True
+
+            seen_posts = set()
+            for pkg in crud.get_packages(db, loc_id):
+                db.refresh(pkg)
+                for cp in crud.get_channel_posts(db, pkg.id):
+                    if cp.location_id != loc_id:
+                        continue
+                    key = (cp.channel_id, cp.message_id)
+                    if key in seen_posts:
+                        continue
+                    seen_posts.add(key)
+                    await update_package_posts(pkg, [cp])
         else:
             kwargs = {"partner_line_template": new_text} if part == "partner_template" else {part: new_text}
             pkg = crud.update_package_template(db, pkg_id, admin_id=admin_id,
@@ -1621,7 +1641,8 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
         await callback.message.edit_text(f"❌ Ошибка: {e}", reply_markup=main_menu_kb())
     finally:
         db.close()
-    await callback.answer()
+    if not callback_answered:
+        await callback.answer()
 
 
 @router.callback_query(EditTemplate.confirm_apply, F.data.startswith("tpl_edit_again:"))

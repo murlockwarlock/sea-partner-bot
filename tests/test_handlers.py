@@ -4,7 +4,11 @@ import pytest
 from datetime import date
 from types import SimpleNamespace
 
-from bot.handlers.admin import _location_partner_order_text, _location_partners_list_page
+from bot.handlers.admin import (
+    _active_location_partners,
+    _location_partner_order_text,
+    _location_partners_list_page,
+)
 from bot.handlers.partners import _position_index, parse_date
 from bot.utils import parse_post_link, parse_user_link, is_admin, is_super_admin
 
@@ -40,6 +44,33 @@ def test_location_partner_lists_start_with_one():
     assert total == 1
     assert "\n1. ✅" in list_text
     assert total_pages == 1
+
+
+def test_active_location_partners_uses_packages_not_location_links(db, location, package):
+    from database.models import Partner
+
+    active = Partner(
+        package_id=package.id,
+        username="@active",
+        telegram_id=1,
+        start_date=date(2026, 1, 1),
+        end_date=date(2027, 1, 1),
+        is_active=True,
+        position=2,
+    )
+    inactive = Partner(
+        package_id=package.id,
+        username="@inactive",
+        telegram_id=2,
+        start_date=date(2026, 1, 1),
+        end_date=date(2027, 1, 1),
+        is_active=False,
+        position=1,
+    )
+    db.add_all([active, inactive])
+    db.flush()
+
+    assert _active_location_partners(db, location.id) == [active]
 
 
 # ── parse_date ────────────────────────────────────────────────
