@@ -11,7 +11,7 @@ class AddPartner(StatesGroup):
     enter_position = State()
 
 
-class UpdateEndDate(StatesGroup):
+class UpdateStartDate(StatesGroup):
     choose_location = State()
     choose_package = State()
     choose_partner = State()

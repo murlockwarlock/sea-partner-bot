@@ -18,7 +18,7 @@ from bot.keyboards.admin_kb import (
 from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
     DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
-    BindLocationPost, MovePartner, UpdateEndDate,
+    BindLocationPost, MovePartner, UpdateStartDate,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -621,7 +621,7 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
             return
         buttons = [
             [InlineKeyboardButton(
-                text=f"{'✅' if p.is_active else '❌'} @{p.username.lstrip('@')} (до {p.end_date.strftime('%d.%m.%Y') if p.end_date else '?'})",
+                text=f"{'✅' if p.is_active else '❌'} @{p.username.lstrip('@')} (с {p.start_date.strftime('%m.%Y')})",
                 callback_data=f"cpd:{loc_id}:{p.id}"
             )]
             for p, pkg in all_partners
@@ -648,10 +648,10 @@ async def card_partner_date_ask(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Партнёр не найден.", show_alert=True)
             return
         await state.update_data(partner_id=partner_id, package_id=partner.package_id, location_id=loc_id)
-        await state.set_state(UpdateEndDate.enter_new_date)
+        await state.set_state(UpdateStartDate.enter_new_date)
         await callback.message.edit_text(
-            f"📅 <b>{partner.username}</b> — текущая дата: {partner.end_date.strftime('%d.%m.%Y') if partner.end_date else 'нет'}\n\n"
-            "Введите новую дату (ДД.ММ.ГГГГ):",
+            f"📅 <b>{partner.username}</b> — текущая дата начала: {partner.start_date.strftime('%m.%Y')}\n\n"
+            "Введите новую дату начала (ММ.ГГГГ):",
             reply_markup=cancel_kb(f"card_partners:{loc_id}")
         )
     finally:

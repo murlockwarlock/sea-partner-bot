@@ -269,6 +269,18 @@ def test_update_end_date_reactivates(db, package):
     assert updated.is_active is True
 
 
+def test_update_start_date_marks_manual_override(db, active_partner):
+    new_start = date(2026, 5, 1)
+
+    crud.update_partner_start_date(db, active_partner.id, new_start)
+    db.commit()
+
+    updated = crud.get_partner(db, active_partner.id)
+    assert updated.start_date == new_start
+    assert updated.manual_start_date is True
+    assert updated.end_date == active_partner.end_date
+
+
 def test_deactivate_partner(db, active_partner):
     crud.deactivate_partner(db, active_partner.id)
     db.commit()

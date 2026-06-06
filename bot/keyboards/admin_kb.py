@@ -23,7 +23,7 @@ def partners_menu_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="➕ Добавить партнёра", callback_data="partner:add")],
         [InlineKeyboardButton(text="📋 Список партнёров", callback_data="partner:list")],
-        [InlineKeyboardButton(text="✏️ Обновить дату окончания", callback_data="partner:update_date")],
+        [InlineKeyboardButton(text="✏️ Обновить дату начала", callback_data="partner:update_date")],
         [InlineKeyboardButton(text="↕️ Переместить партнёра", callback_data="partner:move")],
         [InlineKeyboardButton(text="🗑 Удалить партнёра", callback_data="partner:delete")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
@@ -114,7 +114,7 @@ def location_card_partners_kb(loc_id: int) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="📋 Все партнёры по пакетам", callback_data=f"cp_all:{loc_id}")],
         [InlineKeyboardButton(text="↕️ Переместить партнёра", callback_data=f"cp_move:{loc_id}")],
-        [InlineKeyboardButton(text="✏️ Обновить дату окончания", callback_data=f"cp_date:{loc_id}")],
+        [InlineKeyboardButton(text="✏️ Обновить дату начала", callback_data=f"cp_date:{loc_id}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
     ])
 

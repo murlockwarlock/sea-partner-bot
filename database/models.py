@@ -149,6 +149,7 @@ class Partner(Base):
     is_active = Column(Boolean, default=True)
     position = Column(Integer, default=0)
     notes = Column(Text, default="")
+    manual_start_date = Column(Boolean, default=False)
     manual_end_date = Column(Boolean, default=False)
 
     added_by_admin_id = Column(BigInteger, nullable=True)   # кто добавил
@@ -278,6 +279,10 @@ def init_db():
             partner_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(partners)").fetchall()}
             if "display_name" not in partner_columns:
                 conn.exec_driver_sql("ALTER TABLE partners ADD COLUMN display_name VARCHAR(200)")
+            if "manual_start_date" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN manual_start_date BOOLEAN DEFAULT 0"
+                )
             channel_post_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(channel_posts)").fetchall()
             }

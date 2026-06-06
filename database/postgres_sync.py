@@ -213,10 +213,10 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if getattr(existing, "display_name", None) != display_name:
                     existing.display_name = display_name
                     changed = True
-                if existing.start_date != start:
+                if existing.start_date != start and not getattr(existing, "manual_start_date", False):
                     existing.start_date = start
                     changed = True
-                if existing.end_date != end and not existing.manual_end_date:
+                if existing.end_date != end:
                     existing.end_date = end
                     changed = True
                 if changed:

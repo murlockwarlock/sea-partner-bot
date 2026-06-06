@@ -11,7 +11,7 @@ from bot.keyboards.admin_kb import (
     locations_kb, packages_kb, partners_kb, confirm_kb,
     skip_kb, cancel_kb, main_menu_kb, partners_menu_kb
 )
-from bot.states import AddPartner, UpdateEndDate, MovePartner, DeletePartner
+from bot.states import AddPartner, UpdateStartDate, MovePartner, DeletePartner
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, notify_log_chat,
     format_package_ref, format_post_ref
@@ -449,7 +449,7 @@ async def partner_list_package(callback: CallbackQuery, state: FSMContext):
 
 
 # ════════════════════════════════════════════════════════════
-# ОБНОВИТЬ ДАТУ ОКОНЧАНИЯ
+# ОБНОВИТЬ ДАТУ НАЧАЛА
 # ════════════════════════════════════════════════════════════
 
 @router.callback_query(F.data == "partner:update_date")
@@ -460,7 +460,7 @@ async def update_date_start(callback: CallbackQuery, state: FSMContext):
         return
     locations = crud.get_locations(db)
     db.close()
-    await state.set_state(UpdateEndDate.choose_location)
+    await state.set_state(UpdateStartDate.choose_location)
     await callback.message.edit_text(
         "📍 Выберите пост:",
         reply_markup=locations_kb(locations, "upd_loc", back_cb="menu:partners", include_no_location=True)
@@ -468,14 +468,14 @@ async def update_date_start(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(UpdateEndDate.choose_location, F.data.startswith("upd_loc:"))
+@router.callback_query(UpdateStartDate.choose_location, F.data.startswith("upd_loc:"))
 async def update_date_location(callback: CallbackQuery, state: FSMContext):
     loc_id = int(callback.data.split(":")[1])
     db = SessionLocal()
     packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
     db.close()
     await state.update_data(location_id=loc_id)
-    await state.set_state(UpdateEndDate.choose_package)
+    await state.set_state(UpdateStartDate.choose_package)
     await callback.message.edit_text(
         "📦 Выберите пакет:",
         reply_markup=packages_kb(packages, "upd_pkg", back_cb="back:upd:location")
@@ -483,7 +483,7 @@ async def update_date_location(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(UpdateEndDate.choose_package, F.data.startswith("upd_pkg:"))
+@router.callback_query(UpdateStartDate.choose_package, F.data.startswith("upd_pkg:"))
 async def update_date_package(callback: CallbackQuery, state: FSMContext):
     pkg_id = int(callback.data.split(":")[1])
     db = SessionLocal()
@@ -493,15 +493,15 @@ async def update_date_package(callback: CallbackQuery, state: FSMContext):
     context = _package_context(package, posts)
     db.close()
     await state.update_data(package_id=pkg_id, package_context=context)
-    await state.set_state(UpdateEndDate.choose_partner)
+    await state.set_state(UpdateStartDate.choose_partner)
     await callback.message.edit_text(
-        f"✏️ <b>Обновление даты окончания</b>\n\n{context}\n\n👤 Выберите партнёра:",
+        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n👤 Выберите партнёра:",
         reply_markup=partners_kb(partners, "upd_prtn", show_status=True, back_cb="back:upd:package")
     )
     await callback.answer()
 
 
-@router.callback_query(UpdateEndDate.choose_partner, F.data.startswith("upd_prtn:"))
+@router.callback_query(UpdateStartDate.choose_partner, F.data.startswith("upd_prtn:"))
 async def update_date_partner(callback: CallbackQuery, state: FSMContext):
     partner_id = int(callback.data.split(":")[1])
     data = await state.get_data()
@@ -513,15 +513,17 @@ async def update_date_partner(callback: CallbackQuery, state: FSMContext):
     finally:
         db.close()
     await state.update_data(partner_id=partner_id, partner_context=context)
-    await state.set_state(UpdateEndDate.enter_new_date)
+    await state.set_state(UpdateStartDate.enter_new_date)
     await callback.message.edit_text(
-        f"✏️ <b>Обновление даты окончания</b>\n\n{context}\n\n📅 Новая дата окончания (<code>MM.YYYY</code>):",
+        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n"
+        f"📅 Текущая дата начала: <b>{partner.start_date.strftime('%m.%Y')}</b>\n\n"
+        f"Новая дата начала (<code>MM.YYYY</code>):",
         reply_markup=cancel_kb("back:upd:partner")
     )
     await callback.answer()
 
 
-@router.message(UpdateEndDate.enter_new_date)
+@router.message(UpdateStartDate.enter_new_date)
 async def update_date_save(message: Message, state: FSMContext):
     db = SessionLocal()
     if not await admin_only(message, db):
@@ -537,7 +539,7 @@ async def update_date_save(message: Message, state: FSMContext):
     data = await state.get_data()
     db = SessionLocal()
     try:
-        partner = crud.update_partner_end_date(
+        partner = crud.update_partner_start_date(
             db, data["partner_id"], d,
             admin_id=admin_id, admin_username=admin_username
         )
@@ -545,7 +547,7 @@ async def update_date_save(message: Message, state: FSMContext):
         db.commit()
         await notify_log_chat(
             message.bot,
-            f"📅 [Админ {admin_username or admin_id}] изменил дату окончания партнера {partner.username} на {d.strftime('%m.%Y')}\n"
+            f"📅 [Админ {admin_username or admin_id}] изменил дату начала партнера {partner.username} на {d.strftime('%m.%Y')}\n"
             f"Пакет: {format_package_ref(package)}"
         )
         db.refresh(package)
@@ -553,7 +555,7 @@ async def update_date_save(message: Message, state: FSMContext):
 
         await state.clear()
         await message.answer(
-            f"✅ Дата окончания <b>{partner.username}</b> → <b>{d.strftime('%m.%Y')}</b>",
+            f"✅ Дата начала <b>{partner.username}</b> → <b>{d.strftime('%m.%Y')}</b>",
             reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
         )
         if channel_posts:
@@ -963,17 +965,17 @@ async def back_list_p_package(callback: CallbackQuery, state: FSMContext):
 # -- update date back
 @router.callback_query(F.data == "back:upd:location")
 async def back_upd_location(callback: CallbackQuery, state: FSMContext):
-    await _show_location_picker(callback, state, "upd_loc", UpdateEndDate.choose_location, "menu:partners")
+    await _show_location_picker(callback, state, "upd_loc", UpdateStartDate.choose_location, "menu:partners")
 
 
 @router.callback_query(F.data == "back:upd:package")
 async def back_upd_package(callback: CallbackQuery, state: FSMContext):
-    await _show_package_picker(callback, state, "upd_pkg", UpdateEndDate.choose_package, "back:upd:location")
+    await _show_package_picker(callback, state, "upd_pkg", UpdateStartDate.choose_package, "back:upd:location")
 
 
 @router.callback_query(F.data == "back:upd:partner")
 async def back_upd_partner(callback: CallbackQuery, state: FSMContext):
-    await _show_partner_picker(callback, state, "upd_prtn", UpdateEndDate.choose_partner,
+    await _show_partner_picker(callback, state, "upd_prtn", UpdateStartDate.choose_partner,
                                "back:upd:package", show_status=True)
 
 

@@ -456,6 +456,24 @@ def update_partner_end_date(db: Session, partner_id: int, new_end_date: date,
     return partner
 
 
+def update_partner_start_date(db: Session, partner_id: int, new_start_date: date,
+                              admin_id: Optional[int] = None,
+                              admin_username: Optional[str] = None) -> Optional[Partner]:
+    partner = get_partner(db, partner_id)
+    if partner:
+        old_date = str(partner.start_date)
+        partner.start_date = new_start_date
+        partner.manual_start_date = True
+        partner.updated_at = datetime.utcnow()
+        log(db, admin_id=admin_id, admin_username=admin_username,
+            entity_type="partner", entity_id=partner.id, entity_name=partner.username,
+            action="update",
+            old_value={"start_date": old_date},
+            new_value={"start_date": str(new_start_date)},
+            package_id=partner.package_id)
+    return partner
+
+
 def move_partner(db: Session, partner_id: int, new_position: int,
                  admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> Optional[Partner]:
     partner = get_partner(db, partner_id)
