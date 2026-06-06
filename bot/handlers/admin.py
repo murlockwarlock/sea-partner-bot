@@ -584,7 +584,7 @@ async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
         await state.update_data(location_id=loc_id, package_id=None)
         await state.set_state(MovePartner.choose_partner)
         await callback.message.edit_text(
-            "↕️ Выберите партнёра для перемещения или отправьте его ID:",
+            "↕️ Выберите партнёра для перемещения или отправьте его ID / @username:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
         )
     finally:
@@ -643,7 +643,7 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
         ]
         buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
         await callback.message.edit_text(
-            "📅 Выберите партнёра для изменения даты или отправьте его ID:",
+            "📅 Выберите партнёра для изменения даты или отправьте его ID / @username:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
         )
         await state.update_data(location_id=loc_id, package_id=None)

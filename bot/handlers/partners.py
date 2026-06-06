@@ -556,7 +556,7 @@ async def partner_appearance_package(callback: CallbackQuery, state: FSMContext)
     await state.update_data(package_id=package_id)
     await state.set_state(PartnerAppearance.choose_partner)
     await callback.message.edit_text(
-        "👤 Выберите партнёра или отправьте его ID:",
+        "👤 Выберите партнёра или отправьте его ID / @username:",
         reply_markup=partners_kb(
             partners, "app_prtn", show_status=True, back_cb="back:app:package"
         ),
@@ -864,17 +864,48 @@ async def update_date_package(callback: CallbackQuery, state: FSMContext):
     await state.set_state(UpdateStartDate.choose_partner)
     await callback.message.edit_text(
         f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n"
-        f"👤 Выберите партнёра или отправьте его ID:",
+        f"👤 Выберите партнёра или отправьте его ID / @username:",
         reply_markup=partners_kb(partners, "upd_prtn", show_status=True, back_cb="back:upd:package")
     )
     await callback.answer()
 
 
+def _find_partners(candidates, query: str):
+    value = query.strip()
+    if value.isdigit():
+        lookup_id = int(value)
+        by_telegram_id = [
+            partner for partner in candidates if partner.telegram_id == lookup_id
+        ]
+        if by_telegram_id:
+            return by_telegram_id
+        return [partner for partner in candidates if partner.id == lookup_id]
+
+    username = value.lower().lstrip("@")
+    if not username:
+        return []
+    return [
+        partner for partner in candidates
+        if (partner.username or "").lower().lstrip("@") == username
+    ]
+
+
 def _find_partner_by_id(candidates, lookup_id: int):
-    return (
-        next((partner for partner in candidates if partner.telegram_id == lookup_id), None)
-        or next((partner for partner in candidates if partner.id == lookup_id), None)
-    )
+    matches = _find_partners(candidates, str(lookup_id))
+    return matches[0] if matches else None
+
+
+def _partner_match_kb(db, partners, callback_prefix: str, back_cb: str):
+    buttons = []
+    for partner in partners:
+        package = crud.get_package(db, partner.package_id)
+        package_name = package.name if package else f"ID {partner.package_id}"
+        buttons.append([InlineKeyboardButton(
+            text=f"{partner.username} — {package_name}",
+            callback_data=f"{callback_prefix}:{partner.id}",
+        )])
+    buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
 
 
 async def _ask_new_start_date(target, state: FSMContext, partner, package, back_cb: str):
@@ -900,10 +931,6 @@ async def update_date_partner_find_by_id(message: Message, state: FSMContext):
         db.close()
         return
     text = (message.text or "").strip()
-    if not text.isdigit():
-        db.close()
-        await message.answer("❌ Отправьте числовой ID партнёра:")
-        return
     data = await state.get_data()
     location_id = data.get("location_id")
     package_id = data.get("package_id")
@@ -921,13 +948,22 @@ async def update_date_partner_find_by_id(message: Message, state: FSMContext):
                 for package in packages
                 for partner in crud.get_partners(db, package.id)
             ]
-        partner = _find_partner_by_id(candidates, int(text))
-        if not partner:
+        matches = _find_partners(candidates, text)
+        if not matches:
             await message.answer(
-                "❌ Партнёр с таким ID не найден в выбранном списке.",
+                "❌ Партнёр с таким ID или username не найден в выбранном списке.",
                 reply_markup=cancel_kb(back_cb),
             )
             return
+        if len(matches) > 1:
+            await message.answer(
+                "Найдено несколько записей. Выберите нужную:",
+                reply_markup=_partner_match_kb(
+                    db, matches, "upd_prtn", back_cb
+                ),
+            )
+            return
+        partner = matches[0]
         package = crud.get_package(db, partner.package_id)
         await _ask_new_start_date(message.answer, state, partner, package, back_cb)
     finally:
@@ -941,11 +977,16 @@ async def update_date_partner(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     try:
         partner = crud.get_partner(db, partner_id)
-        package = crud.get_package(db, data.get("package_id"))
+        package = crud.get_package(db, partner.package_id) if partner else None
     finally:
         db.close()
+    back_cb = (
+        f"card_partners:{data['location_id']}"
+        if not data.get("package_id") and data.get("location_id") is not None
+        else "back:upd:partner"
+    )
     await _ask_new_start_date(
-        callback.message.edit_text, state, partner, package, "back:upd:partner"
+        callback.message.edit_text, state, partner, package, back_cb
     )
     await callback.answer()
 
@@ -1042,7 +1083,8 @@ async def move_package(callback: CallbackQuery, state: FSMContext):
     await state.update_data(package_id=pkg_id, package_context=context)
     await state.set_state(MovePartner.choose_partner)
     await callback.message.edit_text(
-        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n👤 Выберите партнёра или отправьте его ID:",
+        f"↕️ <b>Перемещение партнёра</b>\n\n{context}\n\n"
+        f"👤 Выберите партнёра или отправьте его ID / @username:",
         reply_markup=partners_kb(partners, "mv_prtn", back_cb="back:mv_p:package")
     )
     await callback.answer()
@@ -1055,13 +1097,8 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
         db.close()
         return
     text = message.text.strip()
-    if not text.isdigit():
-        db.close()
-        await message.answer("❌ Отправьте числовой ID партнёра:", reply_markup=cancel_kb("back:mv_p:partner"))
-        return
 
     data = await state.get_data()
-    lookup_id = int(text)
     package_id = data.get("package_id")
     location_id = data.get("location_id")
     # Глобальный ли move: инициатор — cp_move (по посту), т.е. package_id пуст, location_id задан
@@ -1076,12 +1113,37 @@ async def move_partner_find_by_id(message: Message, state: FSMContext):
             for package in packages:
                 candidates.extend(crud.get_partners(db, package.id))
 
-        partner = next((p for p in candidates if p.telegram_id == lookup_id), None)
-        if not partner:
-            partner = next((p for p in candidates if p.id == lookup_id), None)
-        if not partner:
-            await message.answer("❌ Партнёр с таким ID не найден в выбранном списке.", reply_markup=cancel_kb(back_cb))
+        matches = _find_partners(candidates, text)
+        if not matches:
+            await message.answer(
+                "❌ Партнёр с таким ID или username не найден в выбранном списке.",
+                reply_markup=cancel_kb(back_cb),
+            )
             return
+        if len(matches) > 1:
+            if is_global:
+                buttons = []
+                for item in matches:
+                    package = crud.get_package(db, item.package_id)
+                    package_name = package.name if package else f"ID {item.package_id}"
+                    buttons.append([InlineKeyboardButton(
+                        text=f"{item.username} — {package_name}",
+                        callback_data=f"cpm:{location_id}:{item.id}",
+                    )])
+                buttons.append([InlineKeyboardButton(
+                    text="⬅️ Назад", callback_data=back_cb
+                )])
+                reply_markup = InlineKeyboardMarkup(inline_keyboard=buttons)
+            else:
+                reply_markup = _partner_match_kb(
+                    db, matches, "mv_prtn", back_cb
+                )
+            await message.answer(
+                "Найдено несколько записей. Выберите нужную:",
+                reply_markup=reply_markup,
+            )
+            return
+        partner = matches[0]
 
         package = crud.get_package(db, partner.package_id)
         context = _partner_context(partner, package)

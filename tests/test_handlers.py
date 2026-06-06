@@ -11,7 +11,8 @@ from bot.handlers.admin import (
 )
 from bot.handlers.menu import _chat_status
 from bot.handlers.partners import (
-    _appearance_candidates, _find_partner_by_id, _position_index, parse_date,
+    _appearance_candidates, _find_partner_by_id, _find_partners,
+    _position_index, parse_date,
 )
 from bot.utils import (
     format_package_ref, make_post_link, parse_post_link, parse_user_link,
@@ -84,6 +85,14 @@ def test_find_partner_prefers_telegram_id():
     by_local_id = SimpleNamespace(id=123, telegram_id=999)
     by_telegram_id = SimpleNamespace(id=456, telegram_id=123)
     assert _find_partner_by_id([by_local_id, by_telegram_id], 123) is by_telegram_id
+
+
+def test_find_partners_supports_username_case_insensitively():
+    first = SimpleNamespace(id=1, telegram_id=10, username="@Test_User")
+    second = SimpleNamespace(id=2, telegram_id=20, username="@other")
+
+    assert _find_partners([first, second], "@test_user") == [first]
+    assert _find_partners([first, second], "TEST_USER") == [first]
 
 
 def test_appearance_candidates_find_by_telegram_id_and_username(
