@@ -528,6 +528,39 @@ def update_partner_start_date(db: Session, partner_id: int, new_start_date: date
     return partner
 
 
+def update_partner_appearance(db: Session, partner_id: int, *,
+                              premium_emoji: Optional[str] = None,
+                              is_bold: Optional[bool] = None,
+                              custom_text: Optional[str] = None,
+                              admin_id: Optional[int] = None,
+                              admin_username: Optional[str] = None) -> Optional[Partner]:
+    partner = get_partner(db, partner_id)
+    if not partner:
+        return None
+    old = {
+        "premium_emoji": partner.premium_emoji or "",
+        "is_bold": bool(partner.is_bold),
+        "custom_text": partner.custom_text or "",
+    }
+    if premium_emoji is not None:
+        partner.premium_emoji = premium_emoji
+    if is_bold is not None:
+        partner.is_bold = is_bold
+    if custom_text is not None:
+        partner.custom_text = custom_text
+    partner.updated_at = datetime.utcnow()
+    new = {
+        "premium_emoji": partner.premium_emoji or "",
+        "is_bold": bool(partner.is_bold),
+        "custom_text": partner.custom_text or "",
+    }
+    log(db, admin_id=admin_id, admin_username=admin_username,
+        entity_type="partner", entity_id=partner.id, entity_name=partner.username,
+        action="update_appearance", old_value=old, new_value=new,
+        package_id=partner.package_id)
+    return partner
+
+
 def move_partner(db: Session, partner_id: int, new_position: int,
                  admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> Optional[Partner]:
     partner = get_partner(db, partner_id)

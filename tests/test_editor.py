@@ -22,6 +22,9 @@ def make_partner(username, telegram_id, start_date, is_active=True, position=0, 
     p.position = position
     p.id = partner_id
     p.is_long_term = is_long_term
+    p.premium_emoji = ""
+    p.is_bold = False
+    p.custom_text = ""
     return p
 
 
@@ -75,6 +78,51 @@ def test_format_partner_line_keeps_at_sign():
     p = make_partner("@already_has_at", 1, date(2025, 3, 1))
     line = format_partner_line(p)
     assert "@@" not in line
+
+
+def test_format_partner_line_supports_optional_appearance():
+    p = make_partner("@premium", 1, date(2025, 3, 1))
+    p.premium_emoji = '<tg-emoji emoji-id="123">💎</tg-emoji>'
+    p.is_bold = True
+    p.custom_text = "проверенный партнёр"
+
+    line = format_partner_line(p)
+
+    assert line.startswith('<tg-emoji emoji-id="123">💎</tg-emoji> <b>@premium</b>')
+    assert "03.2025 проверенный партнёр" in line
+
+
+def test_format_partner_line_old_template_appends_new_fields_compatibly():
+    p = make_partner("@premium", 1, date(2025, 3, 1))
+    p.premium_emoji = '<tg-emoji emoji-id="123">💎</tg-emoji>'
+    p.custom_text = "текст"
+
+    line = format_partner_line(p, "{username}\nID {id} с {date}")
+
+    assert line.startswith('<tg-emoji emoji-id="123">💎</tg-emoji> @premium')
+    assert line.endswith("03.2025 текст")
+
+
+def test_format_partner_line_allows_custom_text_position():
+    p = make_partner("@partner", 1, date(2025, 3, 1))
+    p.custom_text = "VIP"
+
+    line = format_partner_line(p, "{text}: {username}\n{id} — {date}")
+
+    assert line.startswith("VIP: @partner")
+    assert line.endswith("1 — 03.2025")
+
+
+def test_build_post_text_converts_custom_emoji_for_pyrogram():
+    pkg = make_package()
+    p = make_partner("@premium", 1, date(2025, 3, 1))
+    p.premium_emoji = '<tg-emoji emoji-id="123">💎</tg-emoji>'
+
+    post_text = build_post_text(pkg, [p])
+    preview_text = build_post_text(pkg, [p], for_aiogram=True)
+
+    assert '<emoji id="123">💎</emoji>' in post_text
+    assert '<tg-emoji emoji-id="123">💎</tg-emoji>' in preview_text
 
 
 # ── build_post_text ───────────────────────────────────────────

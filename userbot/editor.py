@@ -27,7 +27,7 @@ from bot.utils import get_pyrogram_proxy
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_PARTNER_TEMPLATE = "{username}\nID {id} с {date}"
+DEFAULT_PARTNER_TEMPLATE = "{emoji}{username}\nID {id} с {date} {text}"
 EDIT_POST_TIMEOUT = 25
 TELEGRAM_TEXT_LIMIT = 4096
 
@@ -74,7 +74,7 @@ async def _ensure_client():
 def format_partner_line(partner: Partner, template: str | None = None) -> str:
     """
     Форматирует строку партнёра по шаблону.
-    Переменные: {username}, {id}, {date}
+    Переменные: {username}, {id}, {date}, {emoji}, {text}
     Если у партнёра нет telegram_id — строки с {id} удаляются из шаблона.
     Если нет ни username ни display_name — строки с {username} удаляются.
     """
@@ -88,16 +88,33 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     else:
         username = ""
     date_str = partner.start_date.strftime("%m.%Y")
+    premium_emoji = (getattr(partner, "premium_emoji", None) or "").strip()
+    custom_text = (getattr(partner, "custom_text", None) or "").strip()
+    if getattr(partner, "is_bold", False) and username:
+        username = f"<b>{username}</b>"
 
     if template is None:
         template = DEFAULT_PARTNER_TEMPLATE
 
     result = template
+    has_emoji_placeholder = "{emoji}" in result
+    has_text_placeholder = "{text}" in result
+    if premium_emoji and not has_emoji_placeholder:
+        username = f"{premium_emoji} {username}"
+    if custom_text and not has_text_placeholder:
+        date_str = f"{date_str} {custom_text}"
+
+    values = {
+        "username": username,
+        "date": date_str,
+        "emoji": f"{premium_emoji} " if premium_emoji else "",
+        "text": custom_text,
+    }
     if partner.telegram_id:
-        result = result.format(username=username, id=partner.telegram_id, date=date_str)
+        result = result.format(id=partner.telegram_id, **values)
     else:
         result = result.replace("ID {id} с ", "с ").replace("{id}", "")
-        result = result.format(username=username, date=date_str)
+        result = result.format(**values)
 
     if not has_username:
         result = re.sub(r"[^\S\n]*\{username\}[^\S\n]*", "", result)
@@ -106,6 +123,12 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     lines = [re.sub(r"\s+", " ", line).strip() for line in result.split("\n")]
     lines = [line for line in lines if line]
     return "\n".join(lines)
+
+
+def _custom_emoji_for_pyrogram(text: str) -> str:
+    return text.replace("<tg-emoji emoji-id=", "<emoji id=").replace(
+        "</tg-emoji>", "</emoji>"
+    )
 
 
 def _prepare_template_text(package: Package, for_aiogram: bool,
@@ -227,7 +250,9 @@ def _compose_combined_post_text(post_packages: list[Package],
 
     long_term_lines = [line for _, _, line in sorted(long_term_rows)]
     new_lines = [line for _, _, line in sorted(new_rows)]
-    text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    text = _custom_emoji_for_pyrogram(
+        _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    )
     return _truncate_post_text(post_packages[0], text)
 
 
@@ -277,9 +302,10 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
     pt = loc_pt or getattr(package, "partner_line_template", None)
     partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
     long_term_lines, new_lines = _partner_groups(active_partners, partner_template)
-    return _truncate_post_text(
-        package, _compose_post_text(header, long_term_lines, middle, new_lines, footer)
-    )
+    text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    if not for_aiogram:
+        text = _custom_emoji_for_pyrogram(text)
+    return _truncate_post_text(package, text)
 
 
 def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
@@ -295,6 +321,8 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
         + [(False, line) for line in new_lines]
     )
     full_text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    if not for_aiogram:
+        full_text = _custom_emoji_for_pyrogram(full_text)
     if post_count == 1 or len(full_text) <= TELEGRAM_TEXT_LIMIT:
         return [_truncate_post_text(package, full_text)] * post_count
 
@@ -318,12 +346,13 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
     for chunk in chunks:
         chunk_long = [line for is_long, line in chunk if is_long]
         chunk_new = [line for is_long, line in chunk if not is_long]
-        texts.append(_truncate_post_text(
-            package,
-            _compose_post_text(header, chunk_long, middle, chunk_new, footer),
-        ))
+        text = _compose_post_text(header, chunk_long, middle, chunk_new, footer)
+        if not for_aiogram:
+            text = _custom_emoji_for_pyrogram(text)
+        texts.append(_truncate_post_text(package, text))
     while len(texts) < post_count:
-        texts.append(_compose_post_text(header, [], middle, [], footer))
+        text = _compose_post_text(header, [], middle, [], footer)
+        texts.append(_custom_emoji_for_pyrogram(text) if not for_aiogram else text)
     if len(chunks) > post_count:
         logger.warning(f"Для пакета '{package.name}' не хватило привязанных постов для полного списка.")
     return texts[:post_count]

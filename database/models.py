@@ -96,8 +96,8 @@ class Package(Base):
     header_text = Column(Text, default="")
     footer_text = Column(Text, default="")
     notification_admin_id = Column(BigInteger, nullable=True)
-    # Шаблон строки партнёра. Переменные: {username}, {id}, {date}
-    # Если NULL — используется шаблон по умолчанию: "{username}\nID {id} с {date}"
+    # Шаблон строки партнёра: {emoji}, {username}, {id}, {date}, {text}
+    # Если NULL — используется "{emoji}{username}\nID {id} с {date} {text}"
     partner_line_template = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -160,6 +160,9 @@ class Partner(Base):
     end_date = Column(Date, nullable=False)
     is_active = Column(Boolean, default=True)
     is_long_term = Column(Boolean, default=False)
+    premium_emoji = Column(Text, default="")
+    is_bold = Column(Boolean, default=False)
+    custom_text = Column(Text, default="")
     position = Column(Integer, default=0)
     notes = Column(Text, default="")
     manual_start_date = Column(Boolean, default=False)
@@ -303,6 +306,18 @@ def init_db():
                 conn.exec_driver_sql(
                     "UPDATE partners SET is_long_term = "
                     "(date(start_date, '+6 months') <= date('now'))"
+                )
+            if "premium_emoji" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN premium_emoji TEXT DEFAULT ''"
+                )
+            if "is_bold" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN is_bold BOOLEAN DEFAULT 0"
+                )
+            if "custom_text" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN custom_text TEXT DEFAULT ''"
                 )
             location_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(locations)").fetchall()

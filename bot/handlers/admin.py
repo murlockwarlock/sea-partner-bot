@@ -18,7 +18,7 @@ from bot.keyboards.admin_kb import (
 from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
     DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
-    BindLocationPost, MovePartner, UpdateStartDate,
+    BindLocationPost, MovePartner, UpdateStartDate, PartnerAppearance,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -649,6 +649,25 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
         await state.set_state(UpdateStartDate.choose_partner)
     finally:
         db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_appearance:"))
+async def card_partner_appearance_start(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        packages = crud.get_packages(db, loc_id)
+    finally:
+        db.close()
+    await state.update_data(location_id=loc_id)
+    await state.set_state(PartnerAppearance.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(
+            packages, "app_pkg", back_cb=f"card_partners:{loc_id}"
+        ),
+    )
     await callback.answer()
 
 
@@ -1489,14 +1508,16 @@ async def pkg_edit_template_part(callback: CallbackQuery, state: FSMContext):
                  "partner_template": "формат партнёра в посте"}.get(part, part)
 
     if part == "partner_template":
-        default_tpl = "{username}\nID {id} с {date}"
+        default_tpl = "{emoji}{username}\nID {id} с {date} {text}"
         display_tpl = current_text if current_text else default_tpl
         hint = (
             "🧩 Введите формат одной строки партнёра в посте.\n\n"
             "Доступные переменные:\n"
             "  <code>{username}</code> — @юзернейм\n"
             "  <code>{id}</code> — Telegram ID\n"
-            "  <code>{date}</code> — дата начала\n\n"
+            "  <code>{date}</code> — дата начала\n"
+            "  <code>{emoji}</code> — premium emoji партнёра\n"
+            "  <code>{text}</code> — дополнительный текст\n\n"
             "Текущий формат:\n<code>" + display_tpl + "</code>"
         )
         await callback.message.edit_text(hint, reply_markup=cancel_kb(f"loc_open:{loc_id}" if loc_id else "back:etpl:part"))

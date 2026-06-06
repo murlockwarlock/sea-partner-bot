@@ -5,13 +5,15 @@ from datetime import date, datetime
 
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from bot.keyboards.admin_kb import (
     locations_kb, packages_kb, partners_kb, confirm_kb,
     skip_kb, cancel_kb, main_menu_kb, partners_menu_kb
 )
-from bot.states import AddPartner, UpdateStartDate, MovePartner, DeletePartner
+from bot.states import (
+    AddPartner, UpdateStartDate, MovePartner, DeletePartner, PartnerAppearance,
+)
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, notify_log_chat,
     format_package_ref, format_post_ref
@@ -23,6 +25,9 @@ from userbot.editor import update_package_posts
 router = Router()
 
 DATE_RE = re.compile(r"^(?:(\d{2})\.)?(\d{2})\.(\d{4})$")
+CUSTOM_EMOJI_RE = re.compile(
+    r'<tg-emoji\s+emoji-id="(\d+)">(.*?)</tg-emoji>', re.DOTALL
+)
 
 
 def _package_context(package, posts=None) -> str:
@@ -387,6 +392,248 @@ async def _save_partner(message: Message, state: FSMContext, user):
         await message.answer(f"❌ Ошибка: {e}", reply_markup=partners_menu_kb())
     finally:
         db.close()
+
+
+# ════════════════════════════════════════════════════════════
+# ОФОРМЛЕНИЕ ПАРТНЁРА
+# ════════════════════════════════════════════════════════════
+
+def _appearance_menu(partner, location_id: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text=f"💎 Premium emoji: {'задан' if partner.premium_emoji else 'нет'}",
+            callback_data="app:set_emoji",
+        )],
+        [InlineKeyboardButton(
+            text="🗑 Убрать premium emoji", callback_data="app:clear_emoji",
+        )],
+        [InlineKeyboardButton(
+            text=f"🔠 Жирное имя: {'да' if partner.is_bold else 'нет'}",
+            callback_data="app:toggle_bold",
+        )],
+        [InlineKeyboardButton(
+            text=f"📝 Текст: {'задан' if partner.custom_text else 'нет'}",
+            callback_data="app:set_text",
+        )],
+        [InlineKeyboardButton(
+            text="🗑 Убрать текст", callback_data="app:clear_text",
+        )],
+        [InlineKeyboardButton(
+            text="⬅️ К выбору партнёра", callback_data="back:app:partner",
+        )],
+        [InlineKeyboardButton(
+            text="⬅️ К партнёрам", callback_data="menu:partners",
+        )],
+    ])
+
+
+async def _show_appearance_menu(message: Message, state: FSMContext):
+    data = await state.get_data()
+    db = SessionLocal()
+    try:
+        partner = crud.get_partner(db, data["partner_id"])
+        if not partner:
+            await message.edit_text("❌ Партнёр не найден.", reply_markup=partners_menu_kb())
+            return
+        text_value = partner.custom_text or "нет"
+        await state.set_state(PartnerAppearance.menu)
+        await message.edit_text(
+            f"🎨 <b>Оформление партнёра</b>\n\n"
+            f"👤 {partner.username}\n"
+            f"💎 Premium emoji: {'задан' if partner.premium_emoji else 'нет'}\n"
+            f"🔠 Жирное имя: {'да' if partner.is_bold else 'нет'}\n"
+            f"📝 Текст: {text_value}",
+            reply_markup=_appearance_menu(partner, data["location_id"]),
+        )
+    finally:
+        db.close()
+
+
+async def _update_appearance_posts(db, package_id: int):
+    package = crud.get_package(db, package_id)
+    db.refresh(package)
+    posts = crud.get_channel_posts(db, package_id)
+    if posts:
+        await update_package_posts(package, posts)
+
+
+@router.callback_query(F.data == "partner:appearance")
+async def partner_appearance_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(PartnerAppearance.choose_location)
+    await callback.message.edit_text(
+        "📍 Выберите пост:",
+        reply_markup=locations_kb(
+            locations, "app_loc", back_cb="menu:partners", include_no_location=True
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(PartnerAppearance.choose_location, F.data.startswith("app_loc:"))
+async def partner_appearance_location(callback: CallbackQuery, state: FSMContext):
+    location_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    packages = (
+        crud.get_packages_no_location(db)
+        if location_id == 0 else crud.get_packages(db, location_id)
+    )
+    db.close()
+    await state.update_data(location_id=location_id)
+    await state.set_state(PartnerAppearance.choose_package)
+    await callback.message.edit_text(
+        "📦 Выберите пакет:",
+        reply_markup=packages_kb(packages, "app_pkg", back_cb="back:app:location"),
+    )
+    await callback.answer()
+
+
+@router.callback_query(PartnerAppearance.choose_package, F.data.startswith("app_pkg:"))
+async def partner_appearance_package(callback: CallbackQuery, state: FSMContext):
+    package_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    partners = crud.get_partners(db, package_id)
+    db.close()
+    await state.update_data(package_id=package_id)
+    await state.set_state(PartnerAppearance.choose_partner)
+    await callback.message.edit_text(
+        "👤 Выберите партнёра:",
+        reply_markup=partners_kb(
+            partners, "app_prtn", show_status=True, back_cb="back:app:package"
+        ),
+    )
+    await callback.answer()
+
+
+@router.callback_query(PartnerAppearance.choose_partner, F.data.startswith("app_prtn:"))
+async def partner_appearance_partner(callback: CallbackQuery, state: FSMContext):
+    await state.update_data(partner_id=int(callback.data.split(":")[1]))
+    await _show_appearance_menu(callback.message, state)
+    await callback.answer()
+
+
+@router.callback_query(PartnerAppearance.menu, F.data == "app:set_emoji")
+async def partner_appearance_emoji_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(PartnerAppearance.enter_emoji)
+    await callback.message.edit_text(
+        "💎 Отправьте одним сообщением один premium emoji.\n"
+        "Пробел после него будет добавлен автоматически.",
+        reply_markup=cancel_kb("back:app:menu"),
+    )
+    await callback.answer()
+
+
+@router.message(PartnerAppearance.enter_emoji)
+async def partner_appearance_emoji_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    match = CUSTOM_EMOJI_RE.fullmatch((message.html_text or "").strip())
+    if not match:
+        await message.answer(
+            "❌ Premium emoji не найден. Отправьте именно один premium emoji.",
+            reply_markup=cancel_kb("back:app:menu"),
+        )
+        return
+    emoji_html = match.group(0)
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(message.from_user)
+    db = SessionLocal()
+    try:
+        crud.update_partner_appearance(
+            db, data["partner_id"], premium_emoji=emoji_html,
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        db.commit()
+        await _update_appearance_posts(db, data["package_id"])
+    finally:
+        db.close()
+    response = await message.answer("✅ Premium emoji сохранён, пост обновлён.")
+    await _show_appearance_menu(response, state)
+
+
+@router.callback_query(PartnerAppearance.menu, F.data == "app:toggle_bold")
+async def partner_appearance_bold(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    db = SessionLocal()
+    try:
+        partner = crud.get_partner(db, data["partner_id"])
+        crud.update_partner_appearance(
+            db, partner.id, is_bold=not partner.is_bold,
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        db.commit()
+        await _update_appearance_posts(db, data["package_id"])
+    finally:
+        db.close()
+    await _show_appearance_menu(callback.message, state)
+    await callback.answer("Пост обновлён.")
+
+
+@router.callback_query(PartnerAppearance.menu, F.data == "app:set_text")
+async def partner_appearance_text_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(PartnerAppearance.enter_text)
+    await callback.message.edit_text(
+        "📝 Отправьте дополнительный текст партнёра.\n\n"
+        "По умолчанию он выводится после даты через пробел. Место можно изменить "
+        "переменной <code>{text}</code> в формате партнёра.",
+        reply_markup=cancel_kb("back:app:menu"),
+    )
+    await callback.answer()
+
+
+@router.message(PartnerAppearance.enter_text)
+async def partner_appearance_text_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    db.close()
+    custom_text = (message.html_text or "").strip()
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(message.from_user)
+    db = SessionLocal()
+    try:
+        crud.update_partner_appearance(
+            db, data["partner_id"], custom_text=custom_text,
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        db.commit()
+        await _update_appearance_posts(db, data["package_id"])
+    finally:
+        db.close()
+    response = await message.answer("✅ Текст сохранён, пост обновлён.")
+    await _show_appearance_menu(response, state)
+
+
+@router.callback_query(PartnerAppearance.menu, F.data.in_({"app:clear_emoji", "app:clear_text"}))
+async def partner_appearance_clear(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    kwargs = (
+        {"premium_emoji": ""}
+        if callback.data == "app:clear_emoji" else {"custom_text": ""}
+    )
+    db = SessionLocal()
+    try:
+        crud.update_partner_appearance(
+            db, data["partner_id"], **kwargs,
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        db.commit()
+        await _update_appearance_posts(db, data["package_id"])
+    finally:
+        db.close()
+    await _show_appearance_menu(callback.message, state)
+    await callback.answer("Удалено, пост обновлён.")
 
 
 # ════════════════════════════════════════════════════════════
@@ -1055,6 +1302,35 @@ async def back_upd_package(callback: CallbackQuery, state: FSMContext):
 async def back_upd_partner(callback: CallbackQuery, state: FSMContext):
     await _show_partner_picker(callback, state, "upd_prtn", UpdateStartDate.choose_partner,
                                "back:upd:package", show_status=True)
+
+
+# -- partner appearance back
+@router.callback_query(F.data == "back:app:location")
+async def back_appearance_location(callback: CallbackQuery, state: FSMContext):
+    await _show_location_picker(
+        callback, state, "app_loc", PartnerAppearance.choose_location, "menu:partners"
+    )
+
+
+@router.callback_query(F.data == "back:app:package")
+async def back_appearance_package(callback: CallbackQuery, state: FSMContext):
+    await _show_package_picker(
+        callback, state, "app_pkg", PartnerAppearance.choose_package, "back:app:location"
+    )
+
+
+@router.callback_query(F.data == "back:app:partner")
+async def back_appearance_partner(callback: CallbackQuery, state: FSMContext):
+    await _show_partner_picker(
+        callback, state, "app_prtn", PartnerAppearance.choose_partner,
+        "back:app:package", show_status=True,
+    )
+
+
+@router.callback_query(F.data == "back:app:menu")
+async def back_appearance_menu(callback: CallbackQuery, state: FSMContext):
+    await _show_appearance_menu(callback.message, state)
+    await callback.answer()
 
 
 # -- move partner back

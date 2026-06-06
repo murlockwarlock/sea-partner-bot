@@ -302,6 +302,23 @@ def test_partnership_maturity_uses_calendar_months():
     assert crud.partnership_maturity_date(date(2025, 8, 31)) == date(2026, 2, 28)
 
 
+def test_update_partner_appearance(db, package):
+    partner = crud.create_partner(
+        db, package.id, "@styled", None, date(2025, 1, 1), date(2027, 1, 1)
+    )
+    crud.update_partner_appearance(
+        db, partner.id,
+        premium_emoji='<tg-emoji emoji-id="123">💎</tg-emoji>',
+        is_bold=True,
+        custom_text="VIP",
+    )
+    db.commit()
+
+    assert partner.premium_emoji.endswith("</tg-emoji>")
+    assert partner.is_bold is True
+    assert partner.custom_text == "VIP"
+
+
 def test_get_expired_partners(db, package, expired_partner, active_partner):
     db.commit()
     expired = crud.get_expired_partners(db)

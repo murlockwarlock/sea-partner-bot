@@ -18,6 +18,15 @@ class UpdateStartDate(StatesGroup):
     enter_new_date = State()
 
 
+class PartnerAppearance(StatesGroup):
+    choose_location = State()
+    choose_package = State()
+    choose_partner = State()
+    menu = State()
+    enter_emoji = State()
+    enter_text = State()
+
+
 class BotSettings(StatesGroup):
     enter_log_chat = State()
     enter_notification_chat = State()
