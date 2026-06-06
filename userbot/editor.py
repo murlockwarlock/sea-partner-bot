@@ -108,36 +108,38 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
     return "\n".join(lines)
 
 
-def _prepare_template_text(package: Package, for_aiogram: bool) -> tuple[str, str, str | None]:
+def _prepare_template_text(package: Package, for_aiogram: bool,
+                           location_id: int | None = None) -> tuple[str, str, str | None]:
     """Возвращает (header, footer, partner_line_template) для рендера поста пакета.
 
-    Шаблон/шапка/подвал хранятся на посте (Location). Берём первую привязку
-    пакета (по position) — остальные посты рендерятся тем же шаблоном,
-    иначе текст в одном пакете разъедется между постами.
+    Шаблон/шапка/подвал хранятся на посте (Location). Для реального
+    Telegram-поста используется его location_id; первая привязка пакета
+    остаётся fallback для предпросмотра без конкретного поста.
     """
     loc_header = ""
     loc_footer = ""
     loc_partner_template: str | None = None
     db = SessionLocal()
     try:
-        first_link = (
-            db.query(crud.PackageLocation)
-            .filter(crud.PackageLocation.package_id == package.id)
-            .order_by(crud.PackageLocation.position, crud.PackageLocation.id)
-            .first()
-        )
-        if first_link is not None:
-            loc = db.get(crud.Location, first_link.location_id)
-            if loc is not None:
-                h = getattr(loc, 'header_text', None)
-                f = getattr(loc, 'footer_text', None)
-                if isinstance(h, str):
-                    loc_header = h
-                if isinstance(f, str):
-                    loc_footer = f
-                v = getattr(loc, 'partner_line_template', None)
-                if isinstance(v, str):
-                    loc_partner_template = v
+        loc = db.get(crud.Location, location_id) if location_id is not None else None
+        if loc is None:
+            first_link = (
+                db.query(crud.PackageLocation)
+                .filter(crud.PackageLocation.package_id == package.id)
+                .order_by(crud.PackageLocation.position, crud.PackageLocation.id)
+                .first()
+            )
+            loc = db.get(crud.Location, first_link.location_id) if first_link is not None else None
+        if loc is not None:
+            h = getattr(loc, 'header_text', None)
+            f = getattr(loc, 'footer_text', None)
+            if isinstance(h, str):
+                loc_header = h
+            if isinstance(f, str):
+                loc_footer = f
+            v = getattr(loc, 'partner_line_template', None)
+            if isinstance(v, str):
+                loc_partner_template = v
     finally:
         db.close()
     header = (loc_header or getattr(package, 'header_text', None) or "").strip()
@@ -167,7 +169,8 @@ def _compose_post_text(header: str, partner_lines: list[str], footer: str) -> st
     return "\n".join(sections) or "Список пуст."
 
 
-def _compose_combined_post_text(post_packages: list[Package]) -> str:
+def _compose_combined_post_text(post_packages: list[Package],
+                                location_id: int | None = None) -> str:
     if not post_packages:
         return "Список пуст."
 
@@ -175,7 +178,9 @@ def _compose_combined_post_text(post_packages: list[Package]) -> str:
     footer = ""
     partner_rows = []
     for package in post_packages:
-        pkg_header, pkg_footer, loc_pt = _prepare_template_text(package, for_aiogram=False)
+        pkg_header, pkg_footer, loc_pt = _prepare_template_text(
+            package, for_aiogram=False, location_id=location_id
+        )
         if not header and pkg_header:
             header = pkg_header
         if not footer and pkg_footer:
@@ -204,7 +209,7 @@ def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fall
             .all()
         )
         package_ids = [post.package_id for post in linked_posts]
-        if len(set(package_ids)) <= 1:
+        if len(set(package_ids)) <= 1 and cp.location_id is None:
             return fallback_text
         packages = (
             db.query(Package)
@@ -212,7 +217,7 @@ def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fall
             .order_by(Package.position, Package.id)
             .all()
         )
-        return _compose_combined_post_text(packages)
+        return _compose_combined_post_text(packages, location_id=cp.location_id)
     finally:
         db.close()
 

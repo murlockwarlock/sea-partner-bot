@@ -169,6 +169,7 @@ class ChannelPost(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
+    location_id = Column(Integer, ForeignKey("locations.id"), nullable=True)
     channel_id = Column(String(100), nullable=False)
     message_id = Column(BigInteger, nullable=False)
     # Если True — пост содержит медиа, редактируем caption; иначе text
@@ -277,6 +278,28 @@ def init_db():
             partner_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(partners)").fetchall()}
             if "display_name" not in partner_columns:
                 conn.exec_driver_sql("ALTER TABLE partners ADD COLUMN display_name VARCHAR(200)")
+            channel_post_columns = {
+                row[1] for row in conn.exec_driver_sql("PRAGMA table_info(channel_posts)").fetchall()
+            }
+            if "location_id" not in channel_post_columns:
+                conn.exec_driver_sql("ALTER TABLE channel_posts ADD COLUMN location_id INTEGER")
+            conn.exec_driver_sql(
+                "UPDATE channel_posts AS cp SET location_id = ("
+                "SELECT pl.location_id FROM package_locations AS pl "
+                "WHERE pl.package_id = cp.package_id "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM channel_posts AS other "
+                "WHERE other.channel_id = cp.channel_id "
+                "AND other.message_id = cp.message_id "
+                "AND NOT EXISTS ("
+                "SELECT 1 FROM package_locations AS same_loc "
+                "WHERE same_loc.package_id = other.package_id "
+                "AND same_loc.location_id = pl.location_id"
+                ")"
+                ") "
+                "ORDER BY pl.position, pl.id LIMIT 1"
+                ") WHERE location_id IS NULL"
+            )
             # Миграция: packages.location_id → package_locations (many-to-many).
             # Колонка location_id остаётся в таблице для совместимости с SQLAlchemy-метаданными,
             # но фактически игнорируется. Реальные связи теперь в package_locations.

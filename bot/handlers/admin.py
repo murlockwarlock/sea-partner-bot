@@ -2215,12 +2215,15 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
             if existing_same_package:
                 if existing_same_package.has_media != has_media:
                     existing_same_package.has_media = has_media
+                if data.get("location_id") is not None:
+                    existing_same_package.location_id = data["location_id"]
                 package = crud.get_package(db, package_id)
                 if package:
                     packages.append(package)
                 continue
             crud.add_channel_post(
                 db, package_id=package_id,
+                location_id=data.get("location_id"),
                 channel_id=data["channel_id"], message_id=data["message_id"],
                 has_media=has_media,
                 admin_id=admin_id, admin_username=admin_username,

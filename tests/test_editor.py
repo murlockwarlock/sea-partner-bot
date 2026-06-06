@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 from userbot.editor import (
     format_partner_line, build_post_text, build_post_texts_for_posts,
-    _compose_combined_post_text,
+    _build_text_for_channel_post, _compose_combined_post_text,
 )
-from database.models import Partner, Package
+from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
 
 def make_partner(username, telegram_id, start_date, is_active=True, position=0, partner_id=0):
@@ -380,3 +380,55 @@ def test_build_post_text_uses_location_partner_template(db, monkeypatch):
 
     assert "@u1 ★ 42" in text
     assert "ID 42 с" not in text  # default template не подмешался
+
+
+def test_channel_post_uses_its_own_location_template(db, monkeypatch):
+    """Один пакет в двух локациях рендерится с оформлением конкретного поста."""
+    from datetime import timedelta
+    import userbot.editor as editor_module
+
+    monkeypatch.setattr(editor_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+
+    loc_a = Location(name="Локация A", header_text="HEADER A", footer_text="FOOTER A")
+    loc_b = Location(name="Локация B", header_text="HEADER B", footer_text="FOOTER B")
+    db.add_all([loc_a, loc_b])
+    db.flush()
+
+    pkg = Package(name="Общий пакет", header_text="", footer_text="")
+    db.add(pkg)
+    db.flush()
+    db.add_all([
+        PackageLocation(package_id=pkg.id, location_id=loc_a.id, position=0),
+        PackageLocation(package_id=pkg.id, location_id=loc_b.id, position=0),
+        Partner(
+            package_id=pkg.id,
+            username="@shared",
+            telegram_id=123,
+            start_date=date(2026, 1, 1),
+            end_date=date.today() + timedelta(days=30),
+            is_active=True,
+            position=0,
+        ),
+    ])
+    db.flush()
+
+    cp_a = ChannelPost(
+        package_id=pkg.id, location_id=loc_a.id,
+        channel_id="@chan", message_id=1,
+    )
+    cp_b = ChannelPost(
+        package_id=pkg.id, location_id=loc_b.id,
+        channel_id="@chan", message_id=2,
+    )
+    db.add_all([cp_a, cp_b])
+    db.flush()
+
+    text_a = _build_text_for_channel_post(pkg, cp_a, "fallback")
+    text_b = _build_text_for_channel_post(pkg, cp_b, "fallback")
+
+    assert "HEADER A" in text_a and "FOOTER A" in text_a
+    assert "HEADER B" not in text_a and "FOOTER B" not in text_a
+    assert "HEADER B" in text_b and "FOOTER B" in text_b
+    assert "HEADER A" not in text_b and "FOOTER A" not in text_b
+    assert "@shared" in text_a and "@shared" in text_b

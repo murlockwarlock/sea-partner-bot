@@ -558,6 +558,7 @@ def inherit_location_channel_posts(db: Session, package_id: int, location_id: in
         inherited.append(add_channel_post(
             db,
             package_id=package_id,
+            location_id=location_id,
             channel_id=source.channel_id,
             message_id=source.message_id,
             has_media=source.has_media,
@@ -569,11 +570,13 @@ def inherit_location_channel_posts(db: Session, package_id: int, location_id: in
 
 
 def add_channel_post(db: Session, package_id: int, channel_id: str, message_id: int,
+                     location_id: Optional[int] = None,
                      has_media: bool = False, album_message_ids: Optional[list] = None,
                      admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> ChannelPost:
     import json as _json
     cp = ChannelPost(
         package_id=package_id,
+        location_id=location_id,
         channel_id=channel_id,
         message_id=message_id,
         has_media=has_media,

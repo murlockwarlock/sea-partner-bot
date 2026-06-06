@@ -345,7 +345,7 @@ def test_get_channel_posts_by_msg_returns_all_bound_packages(db, location):
 def test_inherit_location_channel_posts(db, location):
     source = crud.create_package(db, location.id, "Источник")
     target = crud.create_package(db, location.id, "Новый пакет")
-    crud.add_channel_post(db, source.id, "@chan", 999, has_media=True)
+    crud.add_channel_post(db, source.id, "@chan", 999, location_id=location.id, has_media=True)
     db.commit()
 
     inherited = crud.inherit_location_channel_posts(db, target.id, location.id)
@@ -355,6 +355,7 @@ def test_inherit_location_channel_posts(db, location):
     assert inherited[0].package_id == target.id
     assert inherited[0].channel_id == "@chan"
     assert inherited[0].message_id == 999
+    assert inherited[0].location_id == location.id
     assert inherited[0].has_media is True
 
 
