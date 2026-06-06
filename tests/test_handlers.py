@@ -10,7 +10,9 @@ from bot.handlers.admin import (
     _location_partners_list_page,
 )
 from bot.handlers.menu import _chat_status
-from bot.handlers.partners import _find_partner_by_id, _position_index, parse_date
+from bot.handlers.partners import (
+    _appearance_candidates, _find_partner_by_id, _position_index, parse_date,
+)
 from bot.utils import (
     format_package_ref, make_post_link, parse_post_link, parse_user_link,
     is_admin, is_super_admin,
@@ -82,6 +84,38 @@ def test_find_partner_prefers_telegram_id():
     by_local_id = SimpleNamespace(id=123, telegram_id=999)
     by_telegram_id = SimpleNamespace(id=456, telegram_id=123)
     assert _find_partner_by_id([by_local_id, by_telegram_id], 123) is by_telegram_id
+
+
+def test_appearance_candidates_find_by_telegram_id_and_username(
+        db, location, package, active_partner):
+    assert _appearance_candidates(db, str(active_partner.telegram_id)) == [active_partner]
+    assert _appearance_candidates(db, "@TEST_USER") == [active_partner]
+    assert _appearance_candidates(db, "test_user") == [active_partner]
+
+
+def test_appearance_candidates_respect_location(db, location, package, active_partner):
+    from database.models import Location, Package, PackageLocation, Partner
+
+    other_location = Location(name="Другой пост")
+    other_package = Package(name="Другой пакет")
+    db.add_all([other_location, other_package])
+    db.flush()
+    db.add(PackageLocation(
+        package_id=other_package.id, location_id=other_location.id, position=0
+    ))
+    duplicate = Partner(
+        package_id=other_package.id,
+        username=active_partner.username,
+        telegram_id=active_partner.telegram_id,
+        start_date=date(2025, 1, 1),
+        end_date=date(2027, 1, 1),
+    )
+    db.add(duplicate)
+    db.flush()
+
+    assert _appearance_candidates(
+        db, str(active_partner.telegram_id), location.id
+    ) == [active_partner]
 
 
 def test_format_package_ref_uses_explicit_location():

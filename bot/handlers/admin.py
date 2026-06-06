@@ -656,27 +656,17 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
 @router.callback_query(F.data.startswith("cp_appearance:"))
 async def card_partner_appearance_start(callback: CallbackQuery, state: FSMContext):
     loc_id = int(callback.data.split(":")[1])
-    db = SessionLocal()
-    try:
-        packages = [
-            package for package in crud.get_packages(db, loc_id)
-            if crud.get_partners(db, package.id)
-        ]
-    finally:
-        db.close()
-    if not packages:
-        await callback.answer("В этом посте нет партнёров.", show_alert=True)
-        return
     await state.update_data(
         location_id=loc_id,
+        appearance_location_id=loc_id,
         appearance_root_cb=f"card_partners:{loc_id}",
+        package_id=None,
     )
-    await state.set_state(PartnerAppearance.choose_package)
+    await state.set_state(PartnerAppearance.choose_partner)
     await callback.message.edit_text(
-        "📦 Выберите пакет:",
-        reply_markup=packages_kb(
-            packages, "app_pkg", back_cb=f"card_partners:{loc_id}"
-        ),
+        "🎨 <b>Оформление партнёра</b>\n\n"
+        "Отправьте Telegram ID, внутренний ID или <code>@username</code> партнёра:",
+        reply_markup=cancel_kb(f"card_partners:{loc_id}"),
     )
     await callback.answer()
 

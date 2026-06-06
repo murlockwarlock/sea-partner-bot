@@ -34,6 +34,42 @@ def _packages_with_partners(db, packages):
     return [package for package in packages if crud.get_partners(db, package.id)]
 
 
+def _appearance_candidates(db, query: str, location_id: int | None = None):
+    partners = db.query(crud.Partner).all()
+    if location_id is not None:
+        packages = (
+            crud.get_packages_no_location(db)
+            if location_id == 0 else crud.get_packages(db, location_id)
+        )
+        package_ids = {package.id for package in packages}
+        partners = [p for p in partners if p.package_id in package_ids]
+
+    value = query.strip()
+    if value.isdigit():
+        lookup_id = int(value)
+        return [
+            p for p in partners
+            if p.telegram_id == lookup_id or p.id == lookup_id
+        ]
+
+    username = value.lower().lstrip("@")
+    if not username:
+        return []
+    return [
+        p for p in partners
+        if (p.username or "").lower().lstrip("@") == username
+    ]
+
+
+async def _ask_appearance_target(target, state: FSMContext, back_cb: str):
+    await state.set_state(PartnerAppearance.choose_partner)
+    await target(
+        "🎨 <b>Оформление партнёра</b>\n\n"
+        "Отправьте Telegram ID, внутренний ID или <code>@username</code> партнёра:",
+        reply_markup=cancel_kb(back_cb),
+    )
+
+
 def _package_context(package, posts=None) -> str:
     if not package:
         return "📦 <b>Пакет:</b> не найден"
@@ -474,15 +510,14 @@ async def partner_appearance_start(callback: CallbackQuery, state: FSMContext):
     if not await admin_only_cb(callback, db):
         db.close()
         return
-    locations = crud.get_locations(db)
     db.close()
-    await state.update_data(appearance_root_cb="menu:partners")
-    await state.set_state(PartnerAppearance.choose_location)
-    await callback.message.edit_text(
-        "📍 Выберите пост:",
-        reply_markup=locations_kb(
-            locations, "app_loc", back_cb="menu:partners", include_no_location=True
-        ),
+    await state.update_data(
+        appearance_root_cb="menu:partners",
+        appearance_location_id=None,
+        package_id=None,
+    )
+    await _ask_appearance_target(
+        callback.message.edit_text, state, "menu:partners"
     )
     await callback.answer()
 
@@ -536,24 +571,39 @@ async def partner_appearance_find_by_id(message: Message, state: FSMContext):
         db.close()
         return
     text = (message.text or "").strip()
-    if not text.isdigit():
-        db.close()
-        await message.answer(
-            "❌ Отправьте числовой ID партнёра:",
-            reply_markup=cancel_kb("back:app:partner"),
-        )
-        return
     data = await state.get_data()
     try:
-        candidates = crud.get_partners(db, int(data["package_id"]))
-        partner = _find_partner_by_id(candidates, int(text))
-        if not partner:
+        candidates = _appearance_candidates(
+            db, text, data.get("appearance_location_id")
+        )
+        if not candidates:
             await message.answer(
-                "❌ Партнёр с таким ID не найден в выбранном пакете.",
+                "❌ Партнёр с таким ID или username не найден.",
                 reply_markup=cancel_kb("back:app:partner"),
             )
             return
-        await state.update_data(partner_id=partner.id)
+        if len(candidates) > 1:
+            buttons = []
+            for partner in candidates:
+                package = crud.get_package(db, partner.package_id)
+                package_name = package.name if package else f"ID {partner.package_id}"
+                buttons.append([InlineKeyboardButton(
+                    text=f"{partner.username} — {package_name}",
+                    callback_data=f"app_prtn:{partner.id}",
+                )])
+            buttons.append([InlineKeyboardButton(
+                text="⬅️ Назад", callback_data="back:app:partner"
+            )])
+            await message.answer(
+                "Найдено несколько записей. Выберите нужную:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            )
+            return
+        partner = candidates[0]
+        await state.update_data(
+            partner_id=partner.id,
+            package_id=partner.package_id,
+        )
     finally:
         db.close()
     response = await message.answer("✅ Партнёр найден.")
@@ -562,7 +612,19 @@ async def partner_appearance_find_by_id(message: Message, state: FSMContext):
 
 @router.callback_query(PartnerAppearance.choose_partner, F.data.startswith("app_prtn:"))
 async def partner_appearance_partner(callback: CallbackQuery, state: FSMContext):
-    await state.update_data(partner_id=int(callback.data.split(":")[1]))
+    partner_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        partner = crud.get_partner(db, partner_id)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        await state.update_data(
+            partner_id=partner.id,
+            package_id=partner.package_id,
+        )
+    finally:
+        db.close()
     await _show_appearance_menu(callback.message, state)
     await callback.answer()
 
@@ -1380,10 +1442,12 @@ async def back_appearance_package(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "back:app:partner")
 async def back_appearance_partner(callback: CallbackQuery, state: FSMContext):
-    await _show_partner_picker(
-        callback, state, "app_prtn", PartnerAppearance.choose_partner,
-        "back:app:package", show_status=True,
+    data = await state.get_data()
+    root_back_cb = data.get("appearance_root_cb", "menu:partners")
+    await _ask_appearance_target(
+        callback.message.edit_text, state, root_back_cb
     )
+    await callback.answer()
 
 
 @router.callback_query(F.data == "back:app:menu")
