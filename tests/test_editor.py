@@ -125,6 +125,42 @@ def test_build_post_text_converts_custom_emoji_for_pyrogram():
     assert '<tg-emoji emoji-id="123">💎</tg-emoji>' in preview_text
 
 
+def test_build_post_text_preserves_middle_formatting(db, monkeypatch):
+    import userbot.editor as editor_module
+
+    monkeypatch.setattr(editor_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+    loc = Location(
+        name="Formatted middle",
+        header_text="HEADER",
+        middle_text="<i>Новые</i> <u>партнёры</u>",
+        footer_text="FOOTER",
+    )
+    pkg = Package(name="Pkg")
+    db.add_all([loc, pkg])
+    db.flush()
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.flush()
+    new_partner = make_partner(
+        "@new", 2, date(2026, 5, 1), is_long_term=False
+    )
+
+    text = build_post_text(pkg, [new_partner])
+
+    assert "<i>Новые</i>" in text
+    assert "<u>партнёры</u>" in text
+
+
+def test_partner_custom_text_preserves_html_formatting():
+    p = make_partner("@partner", 1, date(2025, 3, 1))
+    p.custom_text = "<b>жирный</b> <u>подчёркнутый</u>"
+
+    line = format_partner_line(p)
+
+    assert "<b>жирный</b>" in line
+    assert "<u>подчёркнутый</u>" in line
+
+
 # ── build_post_text ───────────────────────────────────────────
 
 def test_build_post_text_basic():

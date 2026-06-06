@@ -532,8 +532,8 @@ async def partner_appearance_partner(callback: CallbackQuery, state: FSMContext)
 async def partner_appearance_emoji_start(callback: CallbackQuery, state: FSMContext):
     await state.set_state(PartnerAppearance.enter_emoji)
     await callback.message.edit_text(
-        "💎 Отправьте одним сообщением один premium emoji.\n"
-        "Пробел после него будет добавлен автоматически.",
+        "💎 Отправьте одним сообщением один или несколько premium emoji.\n"
+        "После всей группы emoji будет добавлен один пробел.",
         reply_markup=cancel_kb("back:app:menu"),
     )
     await callback.answer()
@@ -546,14 +546,16 @@ async def partner_appearance_emoji_save(message: Message, state: FSMContext):
         db.close()
         return
     db.close()
-    match = CUSTOM_EMOJI_RE.fullmatch((message.html_text or "").strip())
-    if not match:
+    raw_html = (message.html_text or "").strip()
+    emoji_matches = list(CUSTOM_EMOJI_RE.finditer(raw_html))
+    remainder = CUSTOM_EMOJI_RE.sub("", raw_html)
+    if not emoji_matches or remainder.strip():
         await message.answer(
-            "❌ Premium emoji не найден. Отправьте именно один premium emoji.",
+            "❌ Отправьте только premium emoji, один или несколько.",
             reply_markup=cancel_kb("back:app:menu"),
         )
         return
-    emoji_html = match.group(0)
+    emoji_html = "".join(match.group(0) for match in emoji_matches)
     data = await state.get_data()
     admin_id, admin_username = get_admin_info(message.from_user)
     db = SessionLocal()
