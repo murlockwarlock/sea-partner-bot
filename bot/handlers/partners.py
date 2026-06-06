@@ -513,12 +513,43 @@ async def partner_appearance_package(callback: CallbackQuery, state: FSMContext)
     await state.update_data(package_id=package_id)
     await state.set_state(PartnerAppearance.choose_partner)
     await callback.message.edit_text(
-        "👤 Выберите партнёра:",
+        "👤 Выберите партнёра или отправьте его ID:",
         reply_markup=partners_kb(
             partners, "app_prtn", show_status=True, back_cb="back:app:package"
         ),
     )
     await callback.answer()
+
+
+@router.message(PartnerAppearance.choose_partner)
+async def partner_appearance_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    if not text.isdigit():
+        db.close()
+        await message.answer(
+            "❌ Отправьте числовой ID партнёра:",
+            reply_markup=cancel_kb("back:app:partner"),
+        )
+        return
+    data = await state.get_data()
+    try:
+        candidates = crud.get_partners(db, int(data["package_id"]))
+        partner = _find_partner_by_id(candidates, int(text))
+        if not partner:
+            await message.answer(
+                "❌ Партнёр с таким ID не найден в выбранном пакете.",
+                reply_markup=cancel_kb("back:app:partner"),
+            )
+            return
+        await state.update_data(partner_id=partner.id)
+    finally:
+        db.close()
+    response = await message.answer("✅ Партнёр найден.")
+    await _show_appearance_menu(response, state)
 
 
 @router.callback_query(PartnerAppearance.choose_partner, F.data.startswith("app_prtn:"))
