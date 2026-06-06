@@ -133,7 +133,7 @@ async def check_and_update_partners(bot=None):
 
 
 async def notify_expiring_today(bot=None):
-    """09:00 МСК — уведомление о партнёрах, у которых сегодня последний день пакета."""
+    """04:00 МСК — уведомление о партнёрах, у которых сегодня последний день пакета."""
     if not bot:
         return
     from bot.utils import notify_notification_chat, format_package_ref
@@ -250,7 +250,7 @@ def start_scheduler(bot):
     scheduler.add_job(
         notify_expiring_today,
         args=[bot],
-        trigger=CronTrigger(hour=9, minute=0),
+        trigger=CronTrigger(hour=4, minute=0),
         id="notify_expiring",
         replace_existing=True,
     )
@@ -269,7 +269,7 @@ def start_scheduler(bot):
         replace_existing=True,
     )
     scheduler.start()
-    logger.info("✅ Планировщик запущен (каждый час + уведомления 09:00 + PG синк каждые 6ч + автообновление постов каждые 6ч).")
+    logger.info("✅ Планировщик запущен (каждый час + уведомления 04:00 МСК + PG синк каждые 6ч + автообновление постов каждые 6ч).")
 
 
 def stop_scheduler():
