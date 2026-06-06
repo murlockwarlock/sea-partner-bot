@@ -42,6 +42,17 @@ class Admin(Base):
         return f"<Admin {self.username or self.telegram_id}>"
 
 
+# ── BotSetting ────────────────────────────────────────────────
+
+class BotSetting(Base):
+    """Настройки конкретного экземпляра бота."""
+    __tablename__ = "bot_settings"
+
+    key = Column(String(100), primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 # ── Location ──────────────────────────────────────────────────
 
 class Location(Base):

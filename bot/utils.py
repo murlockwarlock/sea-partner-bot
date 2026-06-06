@@ -75,12 +75,27 @@ async def admin_only_cb(callback: CallbackQuery, db=None) -> bool:
 
 async def notify_log_chat(bot: Bot, message: str):
     """Отправляет уведомление в канал/группу для логов."""
-    if LOG_CHAT_ID:
+    from database import crud
+    from database.models import SessionLocal
+
+    db = SessionLocal()
+    try:
+        configured = crud.get_setting(db, "log_chat_id")
+    finally:
+        db.close()
+
+    target = LOG_CHAT_ID if configured is None else configured
+    if isinstance(target, str):
+        target = target.strip()
+        if target.lstrip("-").isdigit():
+            target = int(target)
+
+    if target:
         try:
-            await bot.send_message(chat_id=LOG_CHAT_ID, text=message)
+            await bot.send_message(chat_id=target, text=message)
         except Exception as e:
             import logging
-            logging.getLogger(__name__).error(f"Failed to send log message to {LOG_CHAT_ID}: {e}")
+            logging.getLogger(__name__).error(f"Failed to send log message to {target}: {e}")
 
 
 # ── Парсинг ссылок на посты ───────────────────────────────────
@@ -137,21 +152,20 @@ def format_post_ref(channel_id: str, message_id: int) -> str:
     return f"<code>{label}</code>"
 
 
-def format_package_ref(package) -> str:
+def format_package_ref(package, location=None) -> str:
     """Human-readable location/package reference for HTML Telegram messages."""
     pkg_name = html.escape(getattr(package, "name", "") or "—")
     pkg_emoji = html.escape(getattr(package, "emoji", "") or "")
     pkg_id = getattr(package, "source_pg_id", None) or getattr(package, "id", None)
-    location = getattr(package, "location", None)
     if location:
         loc_name = html.escape(getattr(location, "name", "") or "—")
         loc_emoji = html.escape(getattr(location, "emoji", "") or "")
         loc_part = f"{loc_emoji} {loc_name}".strip()
-    else:
-        loc_part = "Без поста"
     pkg_part = f"{pkg_emoji} {pkg_name}".strip()
     id_part = f" (ID {pkg_id})" if pkg_id is not None else ""
-    return f"{loc_part} / {pkg_part}{id_part}"
+    if location:
+        return f"{loc_part} / {pkg_part}{id_part}"
+    return f"{pkg_part}{id_part}"
 
 
 # ── Парсинг username / ссылки на пользователя ────────────────

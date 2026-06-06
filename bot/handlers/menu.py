@@ -1,6 +1,8 @@
 """Главное меню и навигация."""
 
-from aiogram import Router
+import re
+
+from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message, CallbackQuery
@@ -9,12 +11,16 @@ from bot.keyboards.admin_kb import (
     main_menu_kb, partners_menu_kb, locations_menu_kb,
     packages_menu_kb, posts_menu_kb, media_menu_kb,
     admins_menu_kb, history_menu_kb,
+    settings_menu_kb, cancel_kb,
 )
+from bot.states import BotSettings
 from bot.utils import admin_only, admin_only_cb
+from config import LOG_CHAT_ID
 from database.models import SessionLocal
 from database import crud
 
 router = Router()
+LOG_CHAT_RE = re.compile(r"^(?:-?\d+|@[A-Za-z][A-Za-z0-9_]{3,})$")
 
 
 def _get_main_menu_text(db) -> str:
@@ -193,6 +199,103 @@ async def menu_history(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await callback.message.edit_text("📜 <b>История изменений</b>\n\nВыберите действие:", reply_markup=history_menu_kb())
     await callback.answer()
+
+
+def _log_chat_text(db) -> str:
+    configured = crud.get_setting(db, "log_chat_id")
+    if configured == "":
+        current = "отключён"
+    elif configured is not None:
+        current = f"<code>{configured}</code>"
+    elif LOG_CHAT_ID:
+        current = f"<code>{LOG_CHAT_ID}</code> (из конфигурации)"
+    else:
+        current = "не настроен"
+    return f"⚙️ <b>Настройки</b>\n\nЛог-чат: {current}"
+
+
+@router.callback_query(F.data == "menu:settings")
+async def menu_settings(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    await state.clear()
+    text = _log_chat_text(db)
+    db.close()
+    await callback.message.edit_text(text, reply_markup=settings_menu_kb())
+    await callback.answer()
+
+
+@router.callback_query(F.data == "settings:log_chat")
+async def log_chat_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(BotSettings.enter_log_chat)
+    await callback.message.edit_text(
+        "📝 Отправьте ID лог-чата, например <code>-1001234567890</code>, "
+        "или публичный username <code>@channel</code>.\n\n"
+        "Бот должен быть добавлен в чат и иметь право отправлять сообщения.",
+        reply_markup=cancel_kb("menu:settings"),
+    )
+    await callback.answer()
+
+
+@router.message(BotSettings.enter_log_chat)
+async def log_chat_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    value = (message.text or "").strip()
+    if not LOG_CHAT_RE.fullmatch(value):
+        db.close()
+        await message.answer(
+            "❌ Нужен числовой ID чата или <code>@username</code>:",
+            reply_markup=cancel_kb("menu:settings"),
+        )
+        return
+    target = int(value) if value.lstrip("-").isdigit() else value
+    try:
+        await message.bot.send_message(
+            target,
+            "✅ Этот чат подключён для журналирования действий админ-бота.",
+        )
+        crud.set_setting(db, "log_chat_id", value)
+        db.commit()
+        await state.clear()
+        await message.answer(
+            f"✅ Лог-чат сохранён: <code>{value}</code>",
+            reply_markup=settings_menu_kb(),
+        )
+    except Exception as exc:
+        db.rollback()
+        await message.answer(
+            f"❌ Не удалось отправить тестовое сообщение: {exc}",
+            reply_markup=cancel_kb("menu:settings"),
+        )
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data == "settings:log_chat_disable")
+async def log_chat_disable(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    crud.set_setting(db, "log_chat_id", "")
+    db.commit()
+    db.close()
+    await state.clear()
+    await callback.message.edit_text(
+        "⚙️ <b>Настройки</b>\n\nЛог-чат: отключён",
+        reply_markup=settings_menu_kb(),
+    )
+    await callback.answer("Лог-чат отключён")
 
 
 @router.callback_query(lambda c: c.data == "menu:find")

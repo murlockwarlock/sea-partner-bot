@@ -8,7 +8,7 @@ from sqlalchemy import or_, and_
 from sqlalchemy.orm import Session, aliased
 from database.models import (
     Admin, Location, Package, PackageLocation, Partner,
-    ChannelPost, MediaAttachment, EditHistory, Account
+    ChannelPost, MediaAttachment, EditHistory, Account, BotSetting
 )
 
 
@@ -104,6 +104,24 @@ def remove_admin(db: Session, telegram_id: int, removed_by_id: Optional[int] = N
 def is_admin_in_db(db: Session, telegram_id: int) -> bool:
     admin = get_admin_by_tg_id(db, telegram_id)
     return admin is not None and admin.is_active
+
+
+# ── Bot settings ──────────────────────────────────────────────
+
+def get_setting(db: Session, key: str) -> Optional[str]:
+    setting = db.query(BotSetting).filter(BotSetting.key == key).first()
+    return setting.value if setting else None
+
+
+def set_setting(db: Session, key: str, value: str) -> BotSetting:
+    setting = db.query(BotSetting).filter(BotSetting.key == key).first()
+    if setting:
+        setting.value = value
+    else:
+        setting = BotSetting(key=key, value=value)
+        db.add(setting)
+    db.flush()
+    return setting
 
 
 # ── Locations ─────────────────────────────────────────────────

@@ -16,6 +16,16 @@ def test_create_location(db):
     assert loc.emoji == "🏖"
 
 
+def test_bot_setting_round_trip(db):
+    assert crud.get_setting(db, "log_chat_id") is None
+    crud.set_setting(db, "log_chat_id", "-100123")
+    db.commit()
+    assert crud.get_setting(db, "log_chat_id") == "-100123"
+    crud.set_setting(db, "log_chat_id", "")
+    db.commit()
+    assert crud.get_setting(db, "log_chat_id") == ""
+
+
 def test_get_locations(db):
     crud.create_location(db, "Нячанг", "🌊")
     crud.create_location(db, "Хошимин", "🏙")

@@ -12,8 +12,17 @@ def main_menu_kb() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="👮‍♂️ Администраторы", callback_data="menu:admins")],
         [InlineKeyboardButton(text="🔐 Аккаунты (Userbot)", callback_data="menu:accounts")],
         [InlineKeyboardButton(text="📜 История изменений", callback_data="menu:history")],
+        [InlineKeyboardButton(text="⚙️ Настройки", callback_data="menu:settings")],
         [InlineKeyboardButton(text="🗄 Синхронизация с БД", callback_data="menu:sync_pg")],
         [InlineKeyboardButton(text="🔄 Принудительно обновить посты", callback_data="menu:refresh")],
+    ])
+
+
+def settings_menu_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="📝 Настроить лог-чат", callback_data="settings:log_chat")],
+        [InlineKeyboardButton(text="🔕 Отключить лог-чат", callback_data="settings:log_chat_disable")],
+        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
     ])
 
 

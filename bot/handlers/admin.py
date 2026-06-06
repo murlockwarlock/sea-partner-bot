@@ -628,9 +628,11 @@ async def card_partner_date_start(callback: CallbackQuery, state: FSMContext):
         ]
         buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
         await callback.message.edit_text(
-            "📅 Выберите партнёра для изменения даты:",
+            "📅 Выберите партнёра для изменения даты или отправьте его ID:",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
         )
+        await state.update_data(location_id=loc_id, package_id=None)
+        await state.set_state(UpdateStartDate.choose_partner)
     finally:
         db.close()
     await callback.answer()
@@ -851,7 +853,7 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
         await notify_log_chat(
             callback.bot,
             f"↕️ [{admin_username or callback.from_user.id}] отвязал пакет от поста\n"
-            f"Пакет: {format_package_ref(pkg)}\n"
+            f"Пакет: {format_package_ref(pkg, loc)}\n"
             f"Пост: {loc_name}"
         )
         await callback.message.edit_text(
@@ -936,7 +938,7 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
         await notify_log_chat(
             callback.bot,
             f"↕️ [{callback.from_user.username or callback.from_user.id}] прикрепил пакет к посту\n"
-            f"Пакет: {format_package_ref(pkg)}"
+            f"Пакет: {format_package_ref(pkg, loc)}"
         )
         packages = crud.get_packages(db, target_location_id)
         await callback.message.edit_text(
@@ -1035,7 +1037,7 @@ async def location_package_add_by_id_input(message: Message, state: FSMContext):
     loc = crud.get_location(db, target_location_id)
     packages = crud.get_packages(db, target_location_id)
     loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {target_location_id}"
-    package_refs = [format_package_ref(pkg) for pkg in found_packages]
+    package_refs = [format_package_ref(pkg, loc) for pkg in found_packages]
     db.close()
 
     missing_note = f"\n\n⚠️ Не найдены ID: <code>{', '.join(map(str, missing_ids))}</code>" if missing_ids else ""
@@ -1352,12 +1354,13 @@ async def _save_package(message: Message, state: FSMContext, user):
             header=data.get("header", ""), footer=data.get("footer", ""),
             admin_id=admin_id, admin_username=admin_username,
         )
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         db.commit()
         await state.clear()
         await notify_log_chat(
             message.bot,
             f"📦 [{admin_username or admin_id}] создал пакет\n"
-            f"Пакет: {format_package_ref(pkg)}"
+            f"Пакет: {format_package_ref(pkg, location)}"
         )
         await message.answer(
             reply_markup=packages_menu_kb()
@@ -1623,9 +1626,11 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                                                admin_username=admin_username, **kwargs)
             db.commit()
             db.refresh(pkg)
+            location = crud.get_location(db, loc_id) if loc_id else None
             await notify_log_chat(
                 callback.bot,
-                f"📝 [{admin_username or admin_id}] обновил {part_label} пакета {format_package_ref(pkg)}"
+                f"📝 [{admin_username or admin_id}] обновил {part_label} пакета "
+                f"{format_package_ref(pkg, location)}"
             )
             await state.set_state(EditTemplate.choose_part)
             await state.update_data(new_text=None, part=None)
@@ -1771,7 +1776,7 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
         await notify_log_chat(
             callback.bot,
             f"↕️ [{admin_username or admin_id}] переместил пакет\n"
-            f"Пакет: {format_package_ref(pkg)}"
+            f"Пакет: {format_package_ref(pkg, loc if loc_to else None)}"
         )
         await callback.message.edit_text(
             f"✅ Пакет <b>{pkg.name}</b> перемещён в {loc_label}!",
@@ -1851,6 +1856,16 @@ async def package_delete_do(callback: CallbackQuery, state: FSMContext):
     try:
         pkg = crud.get_package(db, pkg_id)
         package_ref = format_package_ref(pkg) if pkg else f"ID {pkg_id}"
+        locations = [
+            crud.get_location(db, location_id)
+            for location_id in crud.get_package_location_ids(db, pkg_id)
+        ]
+        locations = [location for location in locations if location]
+        if locations:
+            package_ref += "\nПосты: " + ", ".join(
+                f"{location.emoji} {location.name}".strip()
+                for location in locations
+            )
         name = pkg.name if pkg else str(pkg_id)
         crud.delete_package(db, pkg_id, admin_id=admin_id, admin_username=admin_username)
         db.commit()
@@ -2223,6 +2238,10 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
     db = SessionLocal()
     try:
         packages = []
+        location = (
+            crud.get_location(db, data["location_id"])
+            if data.get("location_id") else None
+        )
         for package_id in package_ids:
             existing_same_package = (
                 db.query(crud.ChannelPost)
@@ -2252,7 +2271,7 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
             package = crud.get_package(db, package_id)
             if package:
                 packages.append(package)
-        package_refs = [format_package_ref(package) for package in packages]
+        package_refs = [format_package_ref(package, location) for package in packages]
         post_ref = format_post_ref(data["channel_id"], data["message_id"])
         db.commit()
     except Exception as e:
@@ -2627,7 +2646,8 @@ async def post_unbind_confirm(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пост уже отвязан.", show_alert=True)
             return
         package = crud.get_package(db, cp.package_id)
-        package_ref = format_package_ref(package)
+        location = crud.get_location(db, cp.location_id) if cp.location_id else None
+        package_ref = format_package_ref(package, location)
         post_ref = format_post_ref(cp.channel_id, cp.message_id)
         await state.update_data(post_id=post_id)
         await state.set_state(UnbindPost.confirm)
@@ -2655,7 +2675,8 @@ async def post_unbind_do(callback: CallbackQuery, state: FSMContext):
             await state.clear()
             return
         package = crud.get_package(db, cp.package_id)
-        package_ref = format_package_ref(package)
+        location = crud.get_location(db, cp.location_id) if cp.location_id else None
+        package_ref = format_package_ref(package, location)
         post_ref = format_post_ref(cp.channel_id, cp.message_id)
         crud.remove_channel_post(db, post_id, admin_id=admin_id, admin_username=admin_username)
         db.commit()
@@ -2842,6 +2863,7 @@ async def package_set_admin_enter(message: Message, state: FSMContext):
     admin_id, admin_username = get_admin_info(message.from_user)
     try:
         pkg = crud.get_package(db, data["package_id"])
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         pkg.notification_admin_id = admin_id_to_set
         db.commit()
         db.refresh(pkg)
@@ -2859,14 +2881,14 @@ async def package_set_admin_enter(message: Message, state: FSMContext):
             await notify_log_chat(
                 message.bot,
                 f"🔔 [{admin_username or admin_id}] назначил администратора {admin_id_to_set}\n"
-                f"Пакет: {format_package_ref(pkg)}"
+                f"Пакет: {format_package_ref(pkg, location)}"
             )
             await message.answer(f"✅ Для пакета '{pkg.name}' установлен администратор с ID {admin_id_to_set}.", reply_markup=reply_markup)
         else:
             await notify_log_chat(
                 message.bot,
                 f"🔔 [{admin_username or admin_id}] убрал администратора\n"
-                f"Пакет: {format_package_ref(pkg)}"
+                f"Пакет: {format_package_ref(pkg, location)}"
             )
             await message.answer(f"✅ Для пакета '{pkg.name}' удален ответственный администратор.", reply_markup=reply_markup)
     finally:

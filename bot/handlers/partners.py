@@ -358,11 +358,12 @@ async def _save_partner(message: Message, state: FSMContext, user):
             crud.move_partner(db, partner.id, data["position"],
                               admin_id=admin_id, admin_username=admin_username)
         package = crud.get_package(db, data["package_id"])
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         db.commit()
         await notify_log_chat(
             message.bot,
             f"➕ [Админ {admin_username or admin_id}] добавил партнера {partner.username}\n"
-            f"Пакет: {format_package_ref(package)}"
+            f"Пакет: {format_package_ref(package, location)}"
         )
         db.refresh(package)
         channel_posts = crud.get_channel_posts(db, package.id)
@@ -495,10 +496,75 @@ async def update_date_package(callback: CallbackQuery, state: FSMContext):
     await state.update_data(package_id=pkg_id, package_context=context)
     await state.set_state(UpdateStartDate.choose_partner)
     await callback.message.edit_text(
-        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n👤 Выберите партнёра:",
+        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n"
+        f"👤 Выберите партнёра или отправьте его ID:",
         reply_markup=partners_kb(partners, "upd_prtn", show_status=True, back_cb="back:upd:package")
     )
     await callback.answer()
+
+
+def _find_partner_by_id(candidates, lookup_id: int):
+    return (
+        next((partner for partner in candidates if partner.telegram_id == lookup_id), None)
+        or next((partner for partner in candidates if partner.id == lookup_id), None)
+    )
+
+
+async def _ask_new_start_date(target, state: FSMContext, partner, package, back_cb: str):
+    context = _partner_context(partner, package)
+    await state.update_data(
+        partner_id=partner.id,
+        package_id=partner.package_id,
+        partner_context=context,
+    )
+    await state.set_state(UpdateStartDate.enter_new_date)
+    await target(
+        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n"
+        f"📅 Текущая дата начала: <b>{partner.start_date.strftime('%m.%Y')}</b>\n\n"
+        f"Новая дата начала (<code>MM.YYYY</code>):",
+        reply_markup=cancel_kb(back_cb),
+    )
+
+
+@router.message(UpdateStartDate.choose_partner)
+async def update_date_partner_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    if not text.isdigit():
+        db.close()
+        await message.answer("❌ Отправьте числовой ID партнёра:")
+        return
+    data = await state.get_data()
+    location_id = data.get("location_id")
+    package_id = data.get("package_id")
+    back_cb = f"card_partners:{location_id}" if not package_id else "back:upd:partner"
+    try:
+        if package_id:
+            candidates = crud.get_partners(db, int(package_id))
+        else:
+            packages = (
+                crud.get_packages_no_location(db)
+                if int(location_id) == 0 else crud.get_packages(db, int(location_id))
+            )
+            candidates = [
+                partner
+                for package in packages
+                for partner in crud.get_partners(db, package.id)
+            ]
+        partner = _find_partner_by_id(candidates, int(text))
+        if not partner:
+            await message.answer(
+                "❌ Партнёр с таким ID не найден в выбранном списке.",
+                reply_markup=cancel_kb(back_cb),
+            )
+            return
+        package = crud.get_package(db, partner.package_id)
+        await _ask_new_start_date(message.answer, state, partner, package, back_cb)
+    finally:
+        db.close()
 
 
 @router.callback_query(UpdateStartDate.choose_partner, F.data.startswith("upd_prtn:"))
@@ -509,16 +575,10 @@ async def update_date_partner(callback: CallbackQuery, state: FSMContext):
     try:
         partner = crud.get_partner(db, partner_id)
         package = crud.get_package(db, data.get("package_id"))
-        context = _partner_context(partner, package)
     finally:
         db.close()
-    await state.update_data(partner_id=partner_id, partner_context=context)
-    await state.set_state(UpdateStartDate.enter_new_date)
-    await callback.message.edit_text(
-        f"✏️ <b>Обновление даты начала</b>\n\n{context}\n\n"
-        f"📅 Текущая дата начала: <b>{partner.start_date.strftime('%m.%Y')}</b>\n\n"
-        f"Новая дата начала (<code>MM.YYYY</code>):",
-        reply_markup=cancel_kb("back:upd:partner")
+    await _ask_new_start_date(
+        callback.message.edit_text, state, partner, package, "back:upd:partner"
     )
     await callback.answer()
 
@@ -544,11 +604,12 @@ async def update_date_save(message: Message, state: FSMContext):
             admin_id=admin_id, admin_username=admin_username
         )
         package = crud.get_package(db, data["package_id"])
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         db.commit()
         await notify_log_chat(
             message.bot,
             f"📅 [Админ {admin_username or admin_id}] изменил дату начала партнера {partner.username} на {d.strftime('%m.%Y')}\n"
-            f"Пакет: {format_package_ref(package)}"
+            f"Пакет: {format_package_ref(package, location)}"
         )
         db.refresh(package)
         channel_posts = crud.get_channel_posts(db, package.id)
@@ -739,11 +800,12 @@ async def move_partner_save(message: Message, state: FSMContext):
                 admin_id=admin_id, admin_username=admin_username
             )
         package = crud.get_package(db, data["package_id"])
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         db.commit()
         await notify_log_chat(
             message.bot,
             f"↕️ [Админ {admin_username or admin_id}] переместил партнера {p_username} на позицию {message.text.strip()}\n"
-            f"Пакет: {format_package_ref(package)}"
+            f"Пакет: {format_package_ref(package, location)}"
         )
         db.refresh(package)
         channel_posts = []
@@ -867,12 +929,13 @@ async def delete_partner_do(callback: CallbackQuery, state: FSMContext):
         partner = crud.get_partner(db, partner_id)
         p_username = partner.username
         package = crud.get_package(db, data["package_id"])
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         crud.delete_partner(db, partner_id, admin_id=admin_id, admin_username=admin_username)
         db.commit()
         await notify_log_chat(
             callback.bot,
             f"🗑 [Админ {admin_username or admin_id}] удалил партнера {p_username}\n"
-            f"Пакет: {format_package_ref(package)}"
+            f"Пакет: {format_package_ref(package, location)}"
         )
         db.refresh(package)
         channel_posts = crud.get_channel_posts(db, package.id)

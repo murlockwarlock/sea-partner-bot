@@ -332,11 +332,13 @@ async def media_delete_do(callback: CallbackQuery, state: FSMContext):
     try:
         crud.delete_media(db, media_id, admin_id=admin_id, admin_username=admin_username)
         package = crud.get_package(db, pkg_id)
+        location = crud.get_location(db, data["location_id"]) if data.get("location_id") else None
         db.commit()
         db.refresh(package)
         await notify_log_chat(
             callback.bot,
-            f"🖼 [{admin_username or admin_id}] удалил медиа пакета {format_package_ref(package)}"
+            f"🖼 [{admin_username or admin_id}] удалил медиа пакета "
+            f"{format_package_ref(package, location)}"
         )
         channel_posts = crud.get_channel_posts(db, pkg_id)
 

@@ -9,8 +9,8 @@ from bot.handlers.admin import (
     _location_partner_order_text,
     _location_partners_list_page,
 )
-from bot.handlers.partners import _position_index, parse_date
-from bot.utils import parse_post_link, parse_user_link, is_admin, is_super_admin
+from bot.handlers.partners import _find_partner_by_id, _position_index, parse_date
+from bot.utils import format_package_ref, parse_post_link, parse_user_link, is_admin, is_super_admin
 
 
 # ── partner positions ─────────────────────────────────────────
@@ -71,6 +71,23 @@ def test_active_location_partners_uses_packages_not_location_links(db, location,
     db.flush()
 
     assert _active_location_partners(db, location.id) == [active]
+
+
+def test_find_partner_prefers_telegram_id():
+    by_local_id = SimpleNamespace(id=123, telegram_id=999)
+    by_telegram_id = SimpleNamespace(id=456, telegram_id=123)
+    assert _find_partner_by_id([by_local_id, by_telegram_id], 123) is by_telegram_id
+
+
+def test_format_package_ref_uses_explicit_location():
+    package = SimpleNamespace(name="Пакет", emoji="🏠", source_pg_id=31, id=1)
+    location = SimpleNamespace(name="Нячанг", emoji="📍")
+    assert format_package_ref(package, location) == "📍 Нячанг / 🏠 Пакет (ID 31)"
+
+
+def test_format_package_ref_does_not_claim_package_has_no_post():
+    package = SimpleNamespace(name="Пакет", emoji="🏠", source_pg_id=31, id=1)
+    assert format_package_ref(package) == "🏠 Пакет (ID 31)"
 
 
 # ── parse_date ────────────────────────────────────────────────
