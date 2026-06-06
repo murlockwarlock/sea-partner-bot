@@ -22,7 +22,7 @@ from bot.states import (
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
-    notify_log_chat, format_package_ref, format_post_ref
+    notify_log_chat, format_package_ref, format_post_ref, make_post_link
 )
 from database.models import SessionLocal
 from database import crud
@@ -412,10 +412,11 @@ async def card_post_view(callback: CallbackQuery, state: FSMContext):
         if not post:
             await callback.answer("Пост не найден.", show_alert=True)
             return
+        post_link = make_post_link(post.channel_id, post.message_id)
         await callback.message.edit_text(
             f"📌 <b>{post.channel_id}</b> / <b>{post.message_id}</b>\n"
             f"🖼 Медиа: {'да' if post.has_media else 'нет'}\n\n"
-            f"🔗 https://t.me/{str(post.channel_id).lstrip('-')}/{post.message_id}",
+            f"🔗 {post_link or 'ссылка недоступна'}",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="❌ Отвязать", callback_data=f"cp_unbind:{loc_id}:{post_id}")],
                 [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_posts:{loc_id}")],

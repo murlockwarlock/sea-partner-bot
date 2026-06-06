@@ -11,7 +11,10 @@ from bot.handlers.admin import (
 )
 from bot.handlers.menu import _chat_status
 from bot.handlers.partners import _find_partner_by_id, _position_index, parse_date
-from bot.utils import format_package_ref, parse_post_link, parse_user_link, is_admin, is_super_admin
+from bot.utils import (
+    format_package_ref, make_post_link, parse_post_link, parse_user_link,
+    is_admin, is_super_admin,
+)
 from database import crud
 
 
@@ -90,6 +93,14 @@ def test_format_package_ref_uses_explicit_location():
 def test_format_package_ref_does_not_claim_package_has_no_post():
     package = SimpleNamespace(name="Пакет", emoji="🏠", source_pg_id=31, id=1)
     assert format_package_ref(package) == "🏠 Пакет (ID 31)"
+
+
+def test_make_post_link_removes_public_channel_at_sign():
+    assert make_post_link("@jsjajdfda", 4) == "https://t.me/jsjajdfda/4"
+
+
+def test_make_post_link_builds_private_channel_link():
+    assert make_post_link("-1001234567890", 4) == "https://t.me/c/1234567890/4"
 
 
 def test_disabled_chat_setting_overrides_config_fallback(db):
