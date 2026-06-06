@@ -402,7 +402,12 @@ async def _save_partner(message: Message, state: FSMContext, user):
 # ОФОРМЛЕНИЕ ПАРТНЁРА
 # ════════════════════════════════════════════════════════════
 
-def _appearance_menu(partner, location_id: int) -> InlineKeyboardMarkup:
+def _appearance_menu(partner, root_back_cb: str) -> InlineKeyboardMarkup:
+    root_label = (
+        "⬅️ К партнёрам поста"
+        if root_back_cb.startswith("card_partners:")
+        else "⬅️ В управление партнёрами"
+    )
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(
             text=f"💎 Premium emoji: {'задан' if partner.premium_emoji else 'нет'}",
@@ -426,7 +431,7 @@ def _appearance_menu(partner, location_id: int) -> InlineKeyboardMarkup:
             text="⬅️ К выбору партнёра", callback_data="back:app:partner",
         )],
         [InlineKeyboardButton(
-            text="⬅️ К партнёрам", callback_data="menu:partners",
+            text=root_label, callback_data=root_back_cb,
         )],
     ])
 
@@ -447,7 +452,9 @@ async def _show_appearance_menu(message: Message, state: FSMContext):
             f"💎 Premium emoji: {'задан' if partner.premium_emoji else 'нет'}\n"
             f"🔠 Жирное имя: {'да' if partner.is_bold else 'нет'}\n"
             f"📝 Текст: {text_value}",
-            reply_markup=_appearance_menu(partner, data["location_id"]),
+            reply_markup=_appearance_menu(
+                partner, data.get("appearance_root_cb", "menu:partners")
+            ),
         )
     finally:
         db.close()
@@ -469,6 +476,7 @@ async def partner_appearance_start(callback: CallbackQuery, state: FSMContext):
         return
     locations = crud.get_locations(db)
     db.close()
+    await state.update_data(appearance_root_cb="menu:partners")
     await state.set_state(PartnerAppearance.choose_location)
     await callback.message.edit_text(
         "📍 Выберите пост:",
@@ -1358,8 +1366,15 @@ async def back_appearance_location(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "back:app:package")
 async def back_appearance_package(callback: CallbackQuery, state: FSMContext):
+    data = await state.get_data()
+    root_back_cb = data.get("appearance_root_cb", "menu:partners")
+    package_back_cb = (
+        root_back_cb
+        if root_back_cb.startswith("card_partners:")
+        else "back:app:location"
+    )
     await _show_package_picker(
-        callback, state, "app_pkg", PartnerAppearance.choose_package, "back:app:location"
+        callback, state, "app_pkg", PartnerAppearance.choose_package, package_back_cb
     )
 
 

@@ -666,7 +666,10 @@ async def card_partner_appearance_start(callback: CallbackQuery, state: FSMConte
     if not packages:
         await callback.answer("В этом посте нет партнёров.", show_alert=True)
         return
-    await state.update_data(location_id=loc_id)
+    await state.update_data(
+        location_id=loc_id,
+        appearance_root_cb=f"card_partners:{loc_id}",
+    )
     await state.set_state(PartnerAppearance.choose_package)
     await callback.message.edit_text(
         "📦 Выберите пакет:",
