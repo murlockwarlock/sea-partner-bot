@@ -154,6 +154,7 @@ def delete_location(db: Session, location_id: int,
                     admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> bool:
     loc = get_location(db, location_id)
     if loc:
+        db.query(ChannelPost).filter(ChannelPost.location_id == location_id).delete()
         db.query(PackageLocation).filter(PackageLocation.location_id == location_id).delete()
         log(db, admin_id=admin_id, admin_username=admin_username,
             entity_type="location", entity_id=loc.id, entity_name=loc.name, action="delete")
@@ -242,6 +243,56 @@ def get_packages_no_location(db: Session) -> list[Package]:
     return q.order_by(Package.name).all()
 
 
+def sync_package_posts_for_location(db: Session, package_id: int, location_id: int) -> list[ChannelPost]:
+    """Создаёт недостающие привязки пакета к Telegram-постам локации."""
+    location_posts = (
+        db.query(ChannelPost)
+        .filter(ChannelPost.location_id == location_id)
+        .order_by(ChannelPost.id)
+        .all()
+    )
+    created: list[ChannelPost] = []
+    seen_posts: set[tuple[str, int]] = set()
+    for post in location_posts:
+        key = (post.channel_id, post.message_id)
+        if key in seen_posts:
+            continue
+        seen_posts.add(key)
+        existing = (
+            db.query(ChannelPost)
+            .filter(
+                ChannelPost.package_id == package_id,
+                ChannelPost.channel_id == post.channel_id,
+                ChannelPost.message_id == post.message_id,
+            )
+            .first()
+        )
+        if existing:
+            if existing.location_id is None:
+                existing.location_id = location_id
+            continue
+        cp = ChannelPost(
+            package_id=package_id,
+            location_id=location_id,
+            channel_id=post.channel_id,
+            message_id=post.message_id,
+            has_media=post.has_media,
+            album_message_ids=post.album_message_ids,
+        )
+        db.add(cp)
+        db.flush()
+        created.append(cp)
+    return created
+
+
+def remove_package_posts_for_location(db: Session, package_id: int, location_id: int) -> int:
+    """Удаляет привязки пакета к Telegram-постам конкретной локации."""
+    return (db.query(ChannelPost)
+            .filter(ChannelPost.package_id == package_id,
+                    ChannelPost.location_id == location_id)
+            .delete(synchronize_session=False))
+
+
 def attach_package_to_location(db: Session, package_id: int, location_id: int,
                                position: Optional[int] = None,
                                admin_id: Optional[int] = None,
@@ -249,6 +300,7 @@ def attach_package_to_location(db: Session, package_id: int, location_id: int,
     """Привязывает пакет к посту. Если уже привязан — не делает ничего (идемпотентно)."""
     existing = get_package_location(db, package_id, location_id)
     if existing:
+        sync_package_posts_for_location(db, package_id, location_id)
         return existing
     if position is None:
         last = (db.query(PackageLocation)
@@ -265,6 +317,7 @@ def attach_package_to_location(db: Session, package_id: int, location_id: int,
         entity_name=pkg.name if pkg else f"#{package_id}", action="link",
         new_value={"location_id": location_id, "position": position},
         package_id=package_id)
+    sync_package_posts_for_location(db, package_id, location_id)
     return link
 
 
@@ -276,6 +329,7 @@ def detach_package_from_location(db: Session, package_id: int, location_id: int,
         return False
     db.delete(link)
     db.flush()
+    remove_package_posts_for_location(db, package_id, location_id)
     # Сдвигаем позиции оставшихся пакетов в посте, чтобы не было дыр
     remaining = (db.query(PackageLocation)
                  .filter(PackageLocation.location_id == location_id)

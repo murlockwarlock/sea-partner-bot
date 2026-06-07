@@ -35,6 +35,9 @@ def test_get_locations(db):
 
 
 def test_delete_location_detach_packages(db, location, package, active_partner):
+    crud.add_channel_post(
+        db, package.id, "@chan", 1, location_id=location.id, has_media=True
+    )
     db.commit()
     pkg_id = package.id
     crud.delete_location(db, location.id)
@@ -44,6 +47,7 @@ def test_delete_location_detach_packages(db, location, package, active_partner):
     assert pkg is not None
     assert crud.get_package_location_ids(db, pkg_id) == []
     assert crud.get_partners(db, pkg_id) != []
+    assert crud.get_channel_posts(db, pkg_id) == []
 
 
 def test_get_package_primary_location(db, location, package):
@@ -439,6 +443,53 @@ def test_get_channel_posts_by_msg_returns_all_bound_packages(db, location):
 
     found = crud.get_channel_posts_by_msg(db, "@chan", 999)
     assert [cp.package_id for cp in found] == [p1.id, p2.id]
+
+
+def test_attach_package_to_location_syncs_existing_location_posts(db, location):
+    p1 = crud.create_package(db, location.id, "Пакет 1")
+    crud.add_channel_post(
+        db, p1.id, "@chan", 999, location_id=location.id, has_media=True
+    )
+    p2 = crud.create_package(db, name="Пакет 2")
+    db.commit()
+
+    crud.attach_package_to_location(db, p2.id, location.id)
+    db.commit()
+
+    posts = crud.get_channel_posts(db, p2.id)
+    assert len(posts) == 1
+    assert posts[0].location_id == location.id
+    assert posts[0].channel_id == "@chan"
+    assert posts[0].message_id == 999
+    assert posts[0].has_media is True
+
+
+def test_attach_package_to_location_sync_is_idempotent(db, location):
+    p1 = crud.create_package(db, location.id, "Пакет 1")
+    crud.add_channel_post(db, p1.id, "@chan", 999, location_id=location.id)
+    p2 = crud.create_package(db, name="Пакет 2")
+    db.commit()
+
+    crud.attach_package_to_location(db, p2.id, location.id)
+    crud.attach_package_to_location(db, p2.id, location.id)
+    db.commit()
+
+    posts = crud.get_channel_posts(db, p2.id)
+    assert [(cp.channel_id, cp.message_id) for cp in posts] == [("@chan", 999)]
+
+
+def test_detach_package_from_location_removes_location_posts(db, location):
+    p1 = crud.create_package(db, location.id, "Пакет 1")
+    p2 = crud.create_package(db, location.id, "Пакет 2")
+    crud.add_channel_post(db, p1.id, "@chan", 999, location_id=location.id)
+    crud.add_channel_post(db, p2.id, "@chan", 999, location_id=location.id)
+    db.commit()
+
+    crud.detach_package_from_location(db, p2.id, location.id)
+    db.commit()
+
+    assert crud.get_channel_posts(db, p2.id) == []
+    assert len(crud.get_channel_posts(db, p1.id)) == 1
 
 
 def test_location_channel_posts_do_not_cross_shared_package(db, location):
