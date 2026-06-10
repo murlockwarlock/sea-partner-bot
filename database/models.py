@@ -167,6 +167,7 @@ class Partner(Base):
     notes = Column(Text, default="")
     manual_start_date = Column(Boolean, default=False)
     manual_end_date = Column(Boolean, default=False)
+    is_source_present = Column(Boolean, default=True)
 
     added_by_admin_id = Column(BigInteger, nullable=True)   # кто добавил
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -318,6 +319,10 @@ def init_db():
             if "custom_text" not in partner_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE partners ADD COLUMN custom_text TEXT DEFAULT ''"
+                )
+            if "is_source_present" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN is_source_present BOOLEAN DEFAULT 1"
                 )
             location_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(locations)").fetchall()

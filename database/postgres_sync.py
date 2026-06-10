@@ -210,6 +210,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
             if existing:
                 changed = False
                 # Обновляем даты из PG, если они изменились.
+                if not existing.is_source_present:
+                    existing.is_source_present = True
+                    changed = True
                 expected_username = uname
                 if existing.username != expected_username:
                     existing.username = expected_username
@@ -258,7 +261,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 added_count += 1
 
         # PostgreSQL — источник истины для импортных связей партнёр-пакет.
-        # Ручные записи не удаляем.
+        # Исчезнувшие связи архивируем, сохраняя позицию на случай возврата.
+        # Ручные записи не архивируем.
         synced_package_ids = set(pkgs_map.values())
         for partner in sqlite_partners:
             if partner.package_id not in synced_package_ids:
@@ -267,8 +271,11 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 continue
             if (partner.package_id, partner.telegram_id) in pg_partner_pairs:
                 continue
+            if not partner.is_source_present:
+                continue
             affected_package_ids.add(partner.package_id)
-            db_sqlite.delete(partner)
+            partner.is_source_present = False
+            partner.is_active = False
             deleted_count += 1
 
         from database.crud import reconcile_partner_groups

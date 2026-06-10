@@ -293,6 +293,40 @@ def remove_package_posts_for_location(db: Session, package_id: int, location_id:
             .delete(synchronize_session=False))
 
 
+def append_package_partners_to_location_end(
+        db: Session, package_id: int, location_id: int) -> None:
+    """Ставит партнёров нового пакета в конец соответствующих групп локации."""
+    other_package_ids = [
+        row[0] for row in db.query(PackageLocation.package_id)
+        .filter(PackageLocation.location_id == location_id,
+                PackageLocation.package_id != package_id)
+        .all()
+    ]
+    package_partners = (
+        db.query(Partner)
+        .filter(Partner.package_id == package_id,
+                Partner.is_source_present == True)
+        .order_by(Partner.is_long_term.desc(), Partner.position, Partner.id)
+        .all()
+    )
+    for is_long_term in (True, False):
+        max_position = -1
+        if other_package_ids:
+            row = (
+                db.query(Partner.position)
+                .filter(Partner.package_id.in_(other_package_ids),
+                        Partner.is_source_present == True,
+                        Partner.is_long_term == is_long_term)
+                .order_by(Partner.position.desc())
+                .first()
+            )
+            if row:
+                max_position = row[0]
+        group = [p for p in package_partners if p.is_long_term == is_long_term]
+        for offset, partner in enumerate(group, 1):
+            partner.position = max_position + offset
+
+
 def attach_package_to_location(db: Session, package_id: int, location_id: int,
                                position: Optional[int] = None,
                                admin_id: Optional[int] = None,
@@ -317,6 +351,7 @@ def attach_package_to_location(db: Session, package_id: int, location_id: int,
         entity_name=pkg.name if pkg else f"#{package_id}", action="link",
         new_value={"location_id": location_id, "position": position},
         package_id=package_id)
+    append_package_partners_to_location_end(db, package_id, location_id)
     sync_package_posts_for_location(db, package_id, location_id)
     return link
 
@@ -412,7 +447,10 @@ def delete_package(db: Session, package_id: int,
 # ── Partners ──────────────────────────────────────────────────
 
 def get_partners(db: Session, package_id: int, only_active: bool = False) -> list[Partner]:
-    q = db.query(Partner).filter(Partner.package_id == package_id)
+    q = db.query(Partner).filter(
+        Partner.package_id == package_id,
+        Partner.is_source_present == True,
+    )
     if only_active:
         q = q.filter(Partner.is_active == True)
     return q.order_by(Partner.position).all()
@@ -444,6 +482,7 @@ def _next_group_position(db: Session, package_id: int, is_long_term: bool,
     query = db.query(Partner).filter(
         Partner.package_id.in_(package_ids),
         Partner.is_long_term == is_long_term,
+        Partner.is_source_present == True,
     )
     if exclude_partner_id is not None:
         query = query.filter(Partner.id != exclude_partner_id)
@@ -453,7 +492,7 @@ def _next_group_position(db: Session, package_id: int, is_long_term: bool,
 
 def reconcile_partner_groups(db: Session) -> list[Partner]:
     changed = []
-    for partner in db.query(Partner).all():
+    for partner in db.query(Partner).filter(Partner.is_source_present == True).all():
         expected = is_long_term_partner(partner.start_date)
         if partner.is_long_term == expected:
             continue
@@ -472,7 +511,8 @@ def get_partner(db: Session, partner_id: int) -> Optional[Partner]:
 def get_expired_partners(db: Session) -> list[Partner]:
     today = date.today()
     return (db.query(Partner)
-            .filter(Partner.is_active == True, Partner.end_date < today)
+            .filter(Partner.is_source_present == True,
+                    Partner.is_active == True, Partner.end_date < today)
             .all())
 
 
@@ -480,14 +520,16 @@ def get_partners_expiring_today(db: Session) -> list[Partner]:
     """Партнёры с end_date == сегодня (ещё активные — для утреннего предупреждения)."""
     today = date.today()
     return (db.query(Partner)
-            .filter(Partner.is_active == True, Partner.end_date == today)
+            .filter(Partner.is_source_present == True,
+                    Partner.is_active == True, Partner.end_date == today)
             .all())
 
 
 def get_reactivatable_partners(db: Session) -> list[Partner]:
     today = date.today()
     return (db.query(Partner)
-            .filter(Partner.is_active == False, Partner.end_date >= today)
+            .filter(Partner.is_source_present == True,
+                    Partner.is_active == False, Partner.end_date >= today)
             .all())
 
 
@@ -498,7 +540,8 @@ def get_partners_in_location(db: Session, location_id: int) -> list[Partner]:
     if not package_ids:
         return []
     return (db.query(Partner)
-            .filter(Partner.package_id.in_(package_ids))
+            .filter(Partner.package_id.in_(package_ids),
+                    Partner.is_source_present == True)
             .order_by(Partner.position)
             .all())
 

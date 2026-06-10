@@ -35,7 +35,11 @@ def _packages_with_partners(db, packages):
 
 
 def _appearance_candidates(db, query: str, location_id: int | None = None):
-    partners = db.query(crud.Partner).all()
+    partners = (
+        db.query(crud.Partner)
+        .filter(crud.Partner.is_source_present == True)
+        .all()
+    )
     if location_id is not None:
         packages = (
             crud.get_packages_no_location(db)

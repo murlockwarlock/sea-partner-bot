@@ -7,7 +7,7 @@ from database.models import Package, Partner
 from database import postgres_sync
 
 
-def test_pg_sync_removes_stale_imported_package_and_reactivates_partner(db, monkeypatch):
+def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monkeypatch):
     pg_engine = create_engine("sqlite:///:memory:")
     postgres_sync.BasePG.metadata.create_all(pg_engine)
     PgSession = sessionmaker(bind=pg_engine)
@@ -40,7 +40,7 @@ def test_pg_sync_removes_stale_imported_package_and_reactivates_partner(db, monk
         start_date=date(2026, 3, 25),
         end_date=date.today() - timedelta(days=30),
         is_active=False,
-        position=0,
+        position=17,
         added_by_admin_id=1,
     )
     current = Partner(
@@ -71,9 +71,33 @@ def test_pg_sync_removes_stale_imported_package_and_reactivates_partner(db, monk
     assert result["error"] is None
     assert result["deleted"] == 1
     assert result["updated"] == 1
-    assert db.query(Partner).filter(Partner.id == stale.id).first() is None
+    archived = db.query(Partner).filter(Partner.id == stale.id).one()
+    assert archived.is_source_present is False
+    assert archived.is_active is False
+    assert archived.position == 17
     assert db.query(Partner).filter(Partner.id == manual.id).first() is not None
     refreshed = db.query(Partner).filter(Partner.id == current.id).one()
     assert refreshed.is_active is True
     assert refreshed.end_date > date.today()
     assert sorted(result["affected_package_ids"]) == sorted([lite.id, pro.id])
+
+    pg = PgSession()
+    pg.add(postgres_sync.OldPartner(
+        user_id=5919745176,
+        chat_id=-1002,
+        package_id=7,
+        username="HappyHomeAsiaAgency",
+        full_name="Happy Home Agency",
+        activated_at=datetime(2026, 3, 25),
+        expires_at=datetime.now() + timedelta(days=60),
+    ))
+    pg.commit()
+    pg.close()
+
+    result = postgres_sync.sync_partners_from_pg(db)
+
+    restored = db.query(Partner).filter(Partner.id == stale.id).one()
+    assert result["deleted"] == 0
+    assert restored.is_source_present is True
+    assert restored.is_active is True
+    assert restored.position == 17

@@ -478,6 +478,39 @@ def test_attach_package_to_location_sync_is_idempotent(db, location):
     assert [(cp.channel_id, cp.message_id) for cp in posts] == [("@chan", 999)]
 
 
+def test_attach_package_appends_partners_to_group_ends(db, location):
+    existing_pkg = crud.create_package(db, location.id, "Существующий")
+    old = crud.create_partner(
+        db, existing_pkg.id, "@old", 1,
+        date(2025, 1, 1), date.today() + timedelta(days=30),
+    )
+    new = crud.create_partner(
+        db, existing_pkg.id, "@new", 2,
+        date.today(), date.today() + timedelta(days=30),
+    )
+    old.position = 4
+    new.position = 7
+
+    attached_pkg = crud.create_package(db, name="Новый пакет")
+    attached_old = crud.create_partner(
+        db, attached_pkg.id, "@attached_old", 3,
+        date(2025, 1, 1), date.today() + timedelta(days=30),
+    )
+    attached_new = crud.create_partner(
+        db, attached_pkg.id, "@attached_new", 4,
+        date.today(), date.today() + timedelta(days=30),
+    )
+    attached_old.position = 0
+    attached_new.position = 0
+    db.commit()
+
+    crud.attach_package_to_location(db, attached_pkg.id, location.id)
+    db.commit()
+
+    assert attached_old.position == 5
+    assert attached_new.position == 8
+
+
 def test_detach_package_from_location_removes_location_posts(db, location):
     p1 = crud.create_package(db, location.id, "Пакет 1")
     p2 = crud.create_package(db, location.id, "Пакет 2")
