@@ -189,10 +189,16 @@ async def scheduled_pg_sync(bot=None):
         else:
             msg = (f"🔄 Авто-синхронизация PG завершена.\n"
                    f"Новых партнёров: {res.get('added', 0)}, "
+                   f"удалено связей: {res.get('deleted', 0)}, "
                    f"постов: {res.get('posts_added', 0)}, "
                     f"постов назначено: {res.get('locations_fixed', 0)}")
             logger.info(msg)
-            if bot and (res.get("added", 0) or res.get("updated", 0) or res.get("posts_added", 0)):
+            if bot and (
+                res.get("added", 0)
+                or res.get("updated", 0)
+                or res.get("deleted", 0)
+                or res.get("posts_added", 0)
+            ):
                 await notify_log_chat(bot, msg)
             affected_package_ids = res.get("affected_package_ids") or []
             if affected_package_ids:

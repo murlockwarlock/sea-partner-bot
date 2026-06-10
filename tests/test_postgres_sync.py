@@ -1,0 +1,79 @@
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from database.models import Package, Partner
+from database import postgres_sync
+
+
+def test_pg_sync_removes_stale_imported_package_and_reactivates_partner(db, monkeypatch):
+    pg_engine = create_engine("sqlite:///:memory:")
+    postgres_sync.BasePG.metadata.create_all(pg_engine)
+    PgSession = sessionmaker(bind=pg_engine)
+    pg = PgSession()
+    pg.add_all([
+        postgres_sync.OldPackage(id=7, name="LITE"),
+        postgres_sync.OldPackage(id=8, name="PRO"),
+        postgres_sync.OldPartner(
+            user_id=5919745176,
+            chat_id=-1001,
+            package_id=8,
+            username="HappyHomeAsiaAgency",
+            full_name="Happy Home Agency",
+            activated_at=datetime(2025, 12, 13),
+            expires_at=datetime.now() + timedelta(days=30),
+        ),
+    ])
+    pg.commit()
+    pg.close()
+    monkeypatch.setattr(postgres_sync, "SessionLocal_PG", PgSession)
+
+    lite = Package(name="LITE", source_pg_id=7)
+    pro = Package(name="PRO", source_pg_id=8)
+    db.add_all([lite, pro])
+    db.flush()
+    stale = Partner(
+        package_id=lite.id,
+        username="@HappyHomeAsiaAgency",
+        telegram_id=5919745176,
+        start_date=date(2026, 3, 25),
+        end_date=date.today() - timedelta(days=30),
+        is_active=False,
+        position=0,
+        added_by_admin_id=1,
+    )
+    current = Partner(
+        package_id=pro.id,
+        username="@HappyHomeAsiaAgency",
+        telegram_id=5919745176,
+        start_date=date(2025, 12, 13),
+        end_date=date.today() - timedelta(days=1),
+        is_active=False,
+        position=0,
+        added_by_admin_id=1,
+    )
+    manual = Partner(
+        package_id=lite.id,
+        username="@manual",
+        telegram_id=123,
+        start_date=date.today(),
+        end_date=date.today() + timedelta(days=10),
+        is_active=True,
+        position=1,
+        added_by_admin_id=99,
+    )
+    db.add_all([stale, current, manual])
+    db.commit()
+
+    result = postgres_sync.sync_partners_from_pg(db)
+
+    assert result["error"] is None
+    assert result["deleted"] == 1
+    assert result["updated"] == 1
+    assert db.query(Partner).filter(Partner.id == stale.id).first() is None
+    assert db.query(Partner).filter(Partner.id == manual.id).first() is not None
+    refreshed = db.query(Partner).filter(Partner.id == current.id).one()
+    assert refreshed.is_active is True
+    assert refreshed.end_date > date.today()
+    assert sorted(result["affected_package_ids"]) == sorted([lite.id, pro.id])

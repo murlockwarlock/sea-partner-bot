@@ -2759,8 +2759,19 @@ async def sync_pg_handler(callback: CallbackQuery):
     if res.get("error"):
         text = f"❌ Ошибка синхронизации: {res['error']}"
     else:
-        text = f"✅ Синхронизация завершена!\nДобавлено: {res.get('added', 0)} | Обновлено: {res.get('updated', 0)}"
-        await notify_log_chat(callback.bot, f"🔄 [{callback.from_user.username or callback.from_user.id}] запустил синк с БД. Добавлено: {res.get('added', 0)}, обновлено: {res.get('updated', 0)}, постов: {res.get('posts_added', 0)}, постов назначено: {res.get('locations_fixed', 0)}")
+        text = (
+            "✅ Синхронизация завершена!\n"
+            f"Добавлено: {res.get('added', 0)} | "
+            f"Обновлено: {res.get('updated', 0)} | "
+            f"Удалено связей: {res.get('deleted', 0)}"
+        )
+        await notify_log_chat(
+            callback.bot,
+            f"🔄 [{callback.from_user.username or callback.from_user.id}] запустил синк с БД. "
+            f"Добавлено: {res.get('added', 0)}, обновлено: {res.get('updated', 0)}, "
+            f"удалено связей: {res.get('deleted', 0)}, постов: {res.get('posts_added', 0)}, "
+            f"постов назначено: {res.get('locations_fixed', 0)}"
+        )
         
     await callback.message.edit_text(text, reply_markup=main_menu_kb())
 

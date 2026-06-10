@@ -1,4 +1,5 @@
 import logging
+from datetime import date
 from sqlalchemy import create_engine, Column, BigInteger, String, Integer, Boolean, DateTime, text
 from sqlalchemy.orm import declarative_base, sessionmaker
 from config import PG_DATABASE_URL
@@ -180,11 +181,14 @@ def sync_partners_from_pg(db_sqlite) -> dict:
 
         added_count = 0
         updated_count = 0
+        deleted_count = 0
         affected_package_ids: set[int] = set()
+        pg_partner_pairs: set[tuple[int, int]] = set()
 
         # Импортируем / обновляем партнеров
         for (pg_uid, pg_pkg_id), op in best_pg.items():
             new_pkg_id = pkgs_map[pg_pkg_id]
+            pg_partner_pairs.add((new_pkg_id, pg_uid))
 
             start = op.activated_at.date() if op.activated_at else None
             end = op.expires_at.date() if op.expires_at else None
@@ -219,6 +223,10 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if existing.end_date != end:
                     existing.end_date = end
                     changed = True
+                expected_active = end >= date.today()
+                if existing.is_active != expected_active:
+                    existing.is_active = expected_active
+                    changed = True
                 if changed:
                     updated_count += 1
                     affected_package_ids.add(new_pkg_id)
@@ -249,6 +257,20 @@ def sync_partners_from_pg(db_sqlite) -> dict:
 
                 added_count += 1
 
+        # PostgreSQL — источник истины для импортных связей партнёр-пакет.
+        # Ручные записи не удаляем.
+        synced_package_ids = set(pkgs_map.values())
+        for partner in sqlite_partners:
+            if partner.package_id not in synced_package_ids:
+                continue
+            if partner.added_by_admin_id != 1 or not partner.telegram_id:
+                continue
+            if (partner.package_id, partner.telegram_id) in pg_partner_pairs:
+                continue
+            affected_package_ids.add(partner.package_id)
+            db_sqlite.delete(partner)
+            deleted_count += 1
+
         from database.crud import reconcile_partner_groups
         group_changes = reconcile_partner_groups(db_sqlite)
         affected_package_ids.update(p.package_id for p in group_changes)
@@ -257,6 +279,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
         return {
             "added": added_count,
             "updated": updated_count,
+            "deleted": deleted_count,
             "posts_added": 0,
             "locations_fixed": 0,
             "affected_package_ids": sorted(affected_package_ids),
