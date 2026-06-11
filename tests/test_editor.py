@@ -25,10 +25,11 @@ def make_partner(username, telegram_id, start_date, is_active=True, position=0, 
     p.premium_emoji = ""
     p.is_bold = False
     p.custom_text = ""
+    p.is_hidden = False
     return p
 
 
-def make_package(header="", footer="", name="TestPkg"):
+def make_package(header="", footer="", name="TestPkg", auto_text=""):
     pkg = MagicMock(spec=Package)
     pkg.header_text = header
     pkg.footer_text = footer
@@ -37,6 +38,7 @@ def make_package(header="", footer="", name="TestPkg"):
     pkg.partners = []
     pkg.id = 0
     pkg.middle_text = ""
+    pkg.auto_text = auto_text
     return pkg
 
 
@@ -533,3 +535,64 @@ def test_channel_post_uses_its_own_location_template(db, monkeypatch):
     assert "HEADER B" in text_b and "FOOTER B" in text_b
     assert "HEADER A" not in text_b and "FOOTER A" not in text_b
     assert "@shared" in text_a and "@shared" in text_b
+
+
+# ── auto_text ─────────────────────────────────────────────────
+
+def test_format_partner_line_with_auto_text():
+    p = make_partner("@user1", 123, date(2025, 5, 1))
+    line = format_partner_line(p, package_auto_text="💎 VIP")
+    assert "@user1" in line
+    assert "💎 VIP" in line
+    assert line.endswith("💎 VIP")
+
+
+def test_format_partner_line_auto_text_empty():
+    p = make_partner("@user1", 123, date(2025, 5, 1))
+    line_without = format_partner_line(p)
+    line_with_empty = format_partner_line(p, package_auto_text="")
+    assert line_without == line_with_empty
+
+
+def test_build_post_text_with_auto_text(db, monkeypatch):
+    import userbot.editor as editor_module
+    monkeypatch.setattr(editor_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+
+    loc = Location(name="Test", header_text="HEADER", footer_text="FOOTER")
+    pkg = Package(name="Pkg", header_text="", footer_text="", auto_text="🌟 TOP")
+    db.add_all([loc, pkg])
+    db.flush()
+    db.add(PackageLocation(package_id=pkg.id, location_id=loc.id, position=0))
+    db.flush()
+
+    p = make_partner("@u1", 1, date(2025, 1, 1))
+    text = build_post_text(pkg, [p])
+    assert "🌟 TOP" in text
+    assert "@u1" in text
+
+
+# ── hidden partners ───────────────────────────────────────────
+
+def test_build_post_text_excludes_hidden_partners():
+    pkg = make_package(header="HEADER", footer="FOOTER")
+    visible = make_partner("@visible", 1, date(2025, 1, 1), partner_id=1)
+    hidden = make_partner("@hidden", 2, date(2025, 1, 1), partner_id=2)
+    hidden.is_hidden = True
+
+    text = build_post_text(pkg, [visible, hidden])
+
+    assert "@visible" in text
+    assert "@hidden" not in text
+
+
+def test_build_post_text_all_hidden_shows_empty():
+    pkg = make_package(header="HEADER", footer="FOOTER")
+    p = make_partner("@hidden", 1, date(2025, 1, 1))
+    p.is_hidden = True
+
+    text = build_post_text(pkg, [p])
+
+    assert "HEADER" in text
+    assert "FOOTER" in text
+    assert "@hidden" not in text

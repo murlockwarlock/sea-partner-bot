@@ -231,15 +231,20 @@ async def menu_settings(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     log_status, log_enabled = _chat_status(db, "log_chat_id", LOG_CHAT_ID)
     notification_status, notification_enabled = _chat_status(db, "notification_chat_id")
+    verified_months = crud.get_verified_months(db)
+    removal_days_str = crud.get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
     db.close()
     text = (
         "⚙️ <b>Настройки</b>\n\n"
         f"📝 Лог-чат: {log_status}\n"
-        f"🔔 Уведомления об истечении: {notification_status}"
+        f"🔔 Уведомления об истечении: {notification_status}\n"
+        f"📅 Срок проверенного партнёра: {verified_months} мес.\n"
+        f"⏳ Дни удаления проверенных: {removal_days}"
     )
     await callback.message.edit_text(
         text,
-        reply_markup=settings_menu_kb(log_enabled, notification_enabled),
+        reply_markup=settings_menu_kb(log_enabled, notification_enabled, verified_months, removal_days),
     )
     await callback.answer()
 
@@ -284,11 +289,12 @@ async def log_chat_save(message: Message, state: FSMContext):
         crud.set_setting(db, "log_chat_id", value)
         db.commit()
         await state.clear()
+        db2 = SessionLocal()
+        kwargs = _settings_kwargs(db2)
+        db2.close()
         await message.answer(
             f"✅ Лог-чат сохранён: <code>{value}</code>",
-            reply_markup=settings_menu_kb(
-                True, _chat_enabled(db, "notification_chat_id")
-            ),
+            reply_markup=settings_menu_kb(**kwargs),
         )
     except Exception as exc:
         db.rollback()
@@ -307,13 +313,15 @@ async def log_chat_disable(callback: CallbackQuery, state: FSMContext):
         db.close()
         return
     crud.set_setting(db, "log_chat_id", "")
-    notification_enabled = _chat_enabled(db, "notification_chat_id")
     db.commit()
     db.close()
     await state.clear()
+    db2 = SessionLocal()
+    kwargs = _settings_kwargs(db2)
+    db2.close()
     await callback.message.edit_text(
         "⚙️ <b>Настройки</b>\n\nЛог-чат: отключён",
-        reply_markup=settings_menu_kb(False, notification_enabled),
+        reply_markup=settings_menu_kb(**kwargs),
     )
     await callback.answer("Лог-чат отключён")
 
@@ -358,11 +366,12 @@ async def notification_chat_save(message: Message, state: FSMContext):
         crud.set_setting(db, "notification_chat_id", value)
         db.commit()
         await state.clear()
+        db2 = SessionLocal()
+        kwargs = _settings_kwargs(db2)
+        db2.close()
         await message.answer(
             f"✅ Чат уведомлений сохранён: <code>{value}</code>",
-            reply_markup=settings_menu_kb(
-                _chat_enabled(db, "log_chat_id", LOG_CHAT_ID), True
-            ),
+            reply_markup=settings_menu_kb(**kwargs),
         )
     except Exception as exc:
         db.rollback()
@@ -381,17 +390,110 @@ async def notification_chat_disable(callback: CallbackQuery, state: FSMContext):
         db.close()
         return
     crud.set_setting(db, "notification_chat_id", "")
-    log_enabled = _chat_enabled(db, "log_chat_id", LOG_CHAT_ID)
     db.commit()
     db.close()
     await state.clear()
+    db2 = SessionLocal()
+    kwargs = _settings_kwargs(db2)
+    db2.close()
     await callback.message.edit_text(
         "⚙️ <b>Настройки</b>\n\n"
-        f"📝 Лог-чат: {'включён' if log_enabled else 'отключён'}\n"
         "🔔 Уведомления об истечении: отключены",
-        reply_markup=settings_menu_kb(log_enabled, False),
+        reply_markup=settings_menu_kb(**kwargs),
     )
     await callback.answer("Уведомления отключены")
+
+
+def _settings_kwargs(db) -> dict:
+    log_enabled = _chat_enabled(db, "log_chat_id", LOG_CHAT_ID)
+    notification_enabled = _chat_enabled(db, "notification_chat_id")
+    verified_months = crud.get_verified_months(db)
+    removal_days_str = crud.get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
+    return dict(log_chat_enabled=log_enabled, notification_chat_enabled=notification_enabled,
+                verified_months=verified_months, verified_removal_days=removal_days)
+
+
+@router.callback_query(F.data == "settings:verified_months")
+async def verified_months_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(BotSettings.enter_verified_months)
+    await callback.message.edit_text(
+        "📅 Через сколько месяцев партнёр становится проверенным?\n\n"
+        "Введите число (например: 6):",
+        reply_markup=cancel_kb("menu:settings"),
+    )
+    await callback.answer()
+
+
+@router.message(BotSettings.enter_verified_months)
+async def verified_months_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    if not text.isdigit() or int(text) < 1:
+        await message.answer("❌ Введите положительное число:", reply_markup=cancel_kb("menu:settings"))
+        db.close()
+        return
+    months = int(text)
+    crud.set_setting(db, "verified_months", str(months))
+    db.commit()
+    db.close()
+    await state.clear()
+    db2 = SessionLocal()
+    kwargs = _settings_kwargs(db2)
+    db2.close()
+    await message.answer(
+        f"✅ Срок проверенного партнёра: {months} мес.",
+        reply_markup=settings_menu_kb(**kwargs),
+    )
+
+
+@router.callback_query(F.data == "settings:verified_removal_days")
+async def verified_removal_days_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    db.close()
+    await state.set_state(BotSettings.enter_verified_removal_days)
+    await callback.message.edit_text(
+        "⏳ Через сколько дней удалять проверенных партнёров после истечения?\n\n"
+        "Введите число (0 = сразу):",
+        reply_markup=cancel_kb("menu:settings"),
+    )
+    await callback.answer()
+
+
+@router.message(BotSettings.enter_verified_removal_days)
+async def verified_removal_days_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    if not text.isdigit():
+        await message.answer("❌ Введите число (0 = сразу):", reply_markup=cancel_kb("menu:settings"))
+        db.close()
+        return
+    days = int(text)
+    crud.set_setting(db, "verified_removal_days", str(days))
+    db.commit()
+    db.close()
+    await state.clear()
+    db2 = SessionLocal()
+    kwargs = _settings_kwargs(db2)
+    db2.close()
+    await message.answer(
+        f"✅ Дни удаления проверенных: {days}",
+        reply_markup=settings_menu_kb(**kwargs),
+    )
 
 
 @router.callback_query(lambda c: c.data == "menu:find")

@@ -19,7 +19,9 @@ def main_menu_kb() -> InlineKeyboardMarkup:
 
 
 def settings_menu_kb(log_chat_enabled: bool = True,
-                     notification_chat_enabled: bool = False) -> InlineKeyboardMarkup:
+                     notification_chat_enabled: bool = False,
+                     verified_months: int = 6,
+                     verified_removal_days: int = 0) -> InlineKeyboardMarkup:
     rows = [[InlineKeyboardButton(
         text="📝 Лог-чат",
         callback_data="settings:log_chat",
@@ -38,6 +40,14 @@ def settings_menu_kb(log_chat_enabled: bool = True,
             text="🔕 Отключить уведомления",
             callback_data="settings:notification_chat_disable",
         )])
+    rows.append([InlineKeyboardButton(
+        text=f"📅 Срок проверенного: {verified_months} мес.",
+        callback_data="settings:verified_months",
+    )])
+    rows.append([InlineKeyboardButton(
+        text=f"⏳ Дни удаления проверенных: {verified_removal_days}",
+        callback_data="settings:verified_removal_days",
+    )])
     rows.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -45,15 +55,7 @@ def settings_menu_kb(log_chat_enabled: bool = True,
 # ── Подменю ───────────────────────────────────────────────────
 
 def partners_menu_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="➕ Добавить партнёра", callback_data="partner:add")],
-        [InlineKeyboardButton(text="📋 Список партнёров", callback_data="partner:list")],
-        [InlineKeyboardButton(text="✏️ Обновить дату начала", callback_data="partner:update_date")],
-        [InlineKeyboardButton(text="🎨 Оформление партнёра", callback_data="partner:appearance")],
-        [InlineKeyboardButton(text="↕️ Переместить партнёра", callback_data="partner:move")],
-        [InlineKeyboardButton(text="🗑 Удалить партнёра", callback_data="partner:delete")],
-        [InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:main")],
-    ])
+    return main_menu_kb()
 
 
 def locations_menu_kb() -> InlineKeyboardMarkup:
@@ -142,6 +144,8 @@ def location_card_partners_kb(loc_id: int) -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="↕️ Переместить партнёра", callback_data=f"cp_move:{loc_id}")],
         [InlineKeyboardButton(text="✏️ Обновить дату начала", callback_data=f"cp_date:{loc_id}")],
         [InlineKeyboardButton(text="🎨 Оформление партнёра", callback_data=f"cp_appearance:{loc_id}")],
+        [InlineKeyboardButton(text="🙈 Скрыть партнёра", callback_data=f"cp_hide_start:{loc_id}")],
+        [InlineKeyboardButton(text="🙈 Скрытые партнёры", callback_data=f"cp_hidden_list:{loc_id}")],
         [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
     ])
 
@@ -203,6 +207,20 @@ def partners_kb(partners: list[Partner], cb_prefix: str,
         buttons.append([InlineKeyboardButton(
             text=text, callback_data=f"{cb_prefix}:{p.id}"
         )])
+    buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+
+def hidden_partners_kb(partners: list[Partner], cb_prefix: str = "unhide_prtn",
+                       back_cb: str = "menu:partners") -> InlineKeyboardMarkup:
+    buttons = []
+    for p in partners:
+        text = f"🙈 {p.username} (с {p.start_date.strftime('%m.%Y')})"
+        buttons.append([InlineKeyboardButton(
+            text=text, callback_data=f"{cb_prefix}:{p.id}"
+        )])
+    if not buttons:
+        buttons.append([InlineKeyboardButton(text="Скрытых партнёров нет", callback_data="noop")])
     buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
 

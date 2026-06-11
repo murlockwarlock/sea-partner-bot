@@ -446,26 +446,37 @@ def delete_package(db: Session, package_id: int,
 
 # ── Partners ──────────────────────────────────────────────────
 
-def get_partners(db: Session, package_id: int, only_active: bool = False) -> list[Partner]:
+def get_partners(db: Session, package_id: int, only_active: bool = False,
+                 include_hidden: bool = False) -> list[Partner]:
     q = db.query(Partner).filter(
         Partner.package_id == package_id,
         Partner.is_source_present == True,
     )
     if only_active:
         q = q.filter(Partner.is_active == True)
+    if not include_hidden:
+        q = q.filter(Partner.is_hidden == False)
     return q.order_by(Partner.position).all()
 
 
-def partnership_maturity_date(start_date: date) -> date:
-    month_index = start_date.month - 1 + 6
+def get_verified_months(db: Session) -> int:
+    val = get_setting(db, "verified_months")
+    if val and val.isdigit():
+        return max(1, int(val))
+    return 6
+
+
+def partnership_maturity_date(start_date: date, months: int = 6) -> date:
+    month_index = start_date.month - 1 + months
     year = start_date.year + month_index // 12
     month = month_index % 12 + 1
     day = min(start_date.day, calendar.monthrange(year, month)[1])
     return date(year, month, day)
 
 
-def is_long_term_partner(start_date: date, today: Optional[date] = None) -> bool:
-    return partnership_maturity_date(start_date) <= (today or date.today())
+def is_long_term_partner(start_date: date, today: Optional[date] = None,
+                         months: int = 6) -> bool:
+    return partnership_maturity_date(start_date, months) <= (today or date.today())
 
 
 def _next_group_position(db: Session, package_id: int, is_long_term: bool,
@@ -491,9 +502,10 @@ def _next_group_position(db: Session, package_id: int, is_long_term: bool,
 
 
 def reconcile_partner_groups(db: Session) -> list[Partner]:
+    months = get_verified_months(db)
     changed = []
     for partner in db.query(Partner).filter(Partner.is_source_present == True).all():
-        expected = is_long_term_partner(partner.start_date)
+        expected = is_long_term_partner(partner.start_date, months=months)
         if partner.is_long_term == expected:
             continue
         partner.position = _next_group_position(
@@ -533,6 +545,25 @@ def get_reactivatable_partners(db: Session) -> list[Partner]:
             .all())
 
 
+def get_overdue_verified_partners(db: Session) -> list[Partner]:
+    """Проверенные партнёры с end_date < today, у которых прошло >= verified_removal_days."""
+    today = date.today()
+    months = get_verified_months(db)
+    removal_days = get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days) if removal_days and removal_days.isdigit() else 0
+
+    partners = (db.query(Partner)
+                .filter(Partner.is_source_present == True,
+                        Partner.is_active == True,
+                        Partner.end_date < today)
+                .all())
+    return [
+        p for p in partners
+        if is_long_term_partner(p.start_date, months=months)
+        and (today - p.end_date).days >= removal_days
+    ]
+
+
 def get_partners_in_location(db: Session, location_id: int) -> list[Partner]:
     """Партнёры по всем пакетам, привязанным к данному посту (локации)."""
     package_ids = [row[0] for row in db.query(PackageLocation.package_id)
@@ -555,19 +586,50 @@ def get_partner_location_id(db: Session, partner: Partner) -> Optional[int]:
     return row[0] if row else None
 
 
+def find_partner_global(db: Session, telegram_id: Optional[int] = None,
+                       username: Optional[str] = None) -> Optional[Partner]:
+    """Ищет партнёра глобально по всем пакетам (по telegram_id или username)."""
+    if telegram_id:
+        p = db.query(Partner).filter(Partner.telegram_id == telegram_id).first()
+        if p:
+            return p
+    if username:
+        uname = username.lower().lstrip("@")
+        p = db.query(Partner).filter(
+            Partner.username.ilike(f"@{uname}")
+        ).first()
+        if p:
+            return p
+        p = db.query(Partner).filter(
+            Partner.username.ilike(uname)
+        ).first()
+        if p:
+            return p
+    return None
+
+
 def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
-    long_term = is_long_term_partner(start_date)
+    months = get_verified_months(db)
+    long_term = is_long_term_partner(start_date, months=months)
     pos = _next_group_position(db, package_id, long_term)
     from datetime import date as dt_date
     is_active = end_date >= dt_date.today()
+
+    first_seen = start_date
+    existing = find_partner_global(db, telegram_id=telegram_id, username=username)
+    if existing and existing.first_seen_date:
+        first_seen = existing.first_seen_date
+
+    is_manual_un = not (username.startswith("@") and not username.lstrip("@").isdigit())
 
     partner = Partner(
         package_id=package_id, username=username, display_name=display_name, telegram_id=telegram_id,
         start_date=start_date, end_date=end_date, is_active=is_active,
         is_long_term=long_term, position=pos, notes=notes, added_by_admin_id=admin_id,
+        first_seen_date=first_seen, manual_username=is_manual_un,
     )
     db.add(partner)
     db.flush()
@@ -605,10 +667,11 @@ def update_partner_start_date(db: Session, partner_id: int, new_start_date: date
                               admin_username: Optional[str] = None) -> Optional[Partner]:
     partner = get_partner(db, partner_id)
     if partner:
+        months = get_verified_months(db)
         old_date = str(partner.start_date)
         old_group = partner.is_long_term
         partner.start_date = new_start_date
-        new_group = is_long_term_partner(new_start_date)
+        new_group = is_long_term_partner(new_start_date, months=months)
         if old_group != new_group:
             partner.position = _next_group_position(
                 db, partner.package_id, new_group, exclude_partner_id=partner.id
@@ -695,6 +758,32 @@ def deactivate_partner(db: Session, partner_id: int,
             old_value={"is_active": True}, new_value={"is_active": False},
             package_id=partner.package_id)
     return partner
+
+
+def toggle_partner_hidden(db: Session, partner_id: int,
+                          admin_id: Optional[int] = None,
+                          admin_username: Optional[str] = None) -> Optional[Partner]:
+    partner = get_partner(db, partner_id)
+    if partner:
+        old = partner.is_hidden
+        partner.is_hidden = not old
+        partner.updated_at = datetime.utcnow()
+        log(db, admin_id=admin_id, admin_username=admin_username,
+            entity_type="partner", entity_id=partner.id, entity_name=partner.username,
+            action="hide" if partner.is_hidden else "unhide",
+            old_value={"is_hidden": old}, new_value={"is_hidden": partner.is_hidden},
+            package_id=partner.package_id)
+    return partner
+
+
+def get_hidden_partners(db: Session, package_id: Optional[int] = None) -> list[Partner]:
+    q = db.query(Partner).filter(
+        Partner.is_source_present == True,
+        Partner.is_hidden == True,
+    )
+    if package_id is not None:
+        q = q.filter(Partner.package_id == package_id)
+    return q.order_by(Partner.position).all()
 
 
 def delete_partner(db: Session, partner_id: int,

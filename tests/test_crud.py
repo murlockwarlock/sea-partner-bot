@@ -622,3 +622,157 @@ def test_history_count(db, package):
     db.commit()
     count = crud.get_history_count(db, package_id=package.id)
     assert count >= 2
+
+
+# ── Verified months ───────────────────────────────────────────
+
+def test_get_verified_months_default(db):
+    assert crud.get_verified_months(db) == 6
+
+
+def test_get_verified_months_custom(db):
+    crud.set_setting(db, "verified_months", "3")
+    db.commit()
+    assert crud.get_verified_months(db) == 3
+
+
+def test_partnership_maturity_date_custom_months():
+    assert crud.partnership_maturity_date(date(2025, 1, 1), months=3) == date(2025, 4, 1)
+    assert crud.partnership_maturity_date(date(2025, 1, 1), months=12) == date(2026, 1, 1)
+
+
+def test_is_long_term_partner_custom_months():
+    today = date(2025, 7, 1)
+    start = date(2025, 1, 1)
+    assert crud.is_long_term_partner(start, today=today, months=6) is True
+    assert crud.is_long_term_partner(start, today=today, months=12) is False
+
+
+def test_reconcile_uses_configured_months(db, package):
+    crud.set_setting(db, "verified_months", "3")
+    db.commit()
+    p = crud.create_partner(db, package.id, "@test", None, date(2025, 1, 1), date(2027, 1, 1))
+    db.commit()
+    assert p.is_long_term is True
+
+
+# ── first_seen_date ──────────────────────────────────────────
+
+def test_create_partner_sets_first_seen_date(db, package):
+    p = crud.create_partner(db, package.id, "@user", 111, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p.first_seen_date == date(2025, 1, 1)
+
+
+def test_create_partner_preserves_first_seen_date(db, package):
+    p1 = crud.create_partner(db, package.id, "@user", 111, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p1.first_seen_date == date(2025, 1, 1)
+
+    pkg2 = crud.create_package(db, name="Пакет 2")
+    db.commit()
+    p2 = crud.create_partner(db, pkg2.id, "@user", 111, date(2025, 6, 1), date(2026, 6, 1))
+    db.commit()
+    assert p2.first_seen_date == date(2025, 1, 1)
+
+
+# ── is_hidden ────────────────────────────────────────────────
+
+def test_partner_hidden_default_false(db, package):
+    p = crud.create_partner(db, package.id, "@user", None, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p.is_hidden is False
+
+
+def test_toggle_partner_hidden(db, package):
+    p = crud.create_partner(db, package.id, "@user", None, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p.is_hidden is False
+
+    crud.toggle_partner_hidden(db, p.id)
+    db.commit()
+    assert p.is_hidden is True
+
+    crud.toggle_partner_hidden(db, p.id)
+    db.commit()
+    assert p.is_hidden is False
+
+
+def test_get_partners_excludes_hidden_by_default(db, package):
+    visible = crud.create_partner(db, package.id, "@visible", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden = crud.create_partner(db, package.id, "@hidden", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden.is_hidden = True
+    db.commit()
+
+    partners = crud.get_partners(db, package.id)
+    assert len(partners) == 1
+    assert partners[0].id == visible.id
+
+
+def test_get_partners_includes_hidden_when_requested(db, package):
+    crud.create_partner(db, package.id, "@visible", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden = crud.create_partner(db, package.id, "@hidden", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden.is_hidden = True
+    db.commit()
+
+    partners = crud.get_partners(db, package.id, include_hidden=True)
+    assert len(partners) == 2
+
+
+def test_get_hidden_partners(db, package):
+    crud.create_partner(db, package.id, "@visible", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden = crud.create_partner(db, package.id, "@hidden", None, date(2025, 1, 1), date(2026, 1, 1))
+    hidden.is_hidden = True
+    db.commit()
+
+    hidden_list = crud.get_hidden_partners(db, package.id)
+    assert len(hidden_list) == 1
+    assert hidden_list[0].id == hidden.id
+
+
+# ── find_partner_global ──────────────────────────────────────
+
+def test_find_partner_global_by_telegram_id(db, package):
+    crud.create_partner(db, package.id, "@user", 111, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    found = crud.find_partner_global(db, telegram_id=111)
+    assert found is not None
+    assert found.telegram_id == 111
+
+
+def test_find_partner_global_by_username(db, package):
+    crud.create_partner(db, package.id, "@user", 111, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    found = crud.find_partner_global(db, username="@user")
+    assert found is not None
+
+
+def test_find_partner_global_not_found(db):
+    assert crud.find_partner_global(db, telegram_id=999) is None
+
+
+# ── manual_username ──────────────────────────────────────────
+
+def test_create_partner_manual_username_true_for_name(db, package):
+    p = crud.create_partner(db, package.id, "Иван Иванов", None, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p.manual_username is True
+
+
+def test_create_partner_manual_username_false_for_at_username(db, package):
+    p = crud.create_partner(db, package.id, "@real_user", 111, date(2025, 1, 1), date(2026, 1, 1))
+    db.commit()
+    assert p.manual_username is False
+
+
+# ── auto_text ────────────────────────────────────────────────
+
+def test_package_auto_text_default_empty(db, package):
+    assert package.auto_text == "" or package.auto_text is None
+
+
+def test_package_auto_text_set(db, package):
+    package.auto_text = "💎 VIP"
+    db.commit()
+    pkg = crud.get_package(db, package.id)
+    assert pkg.auto_text == "💎 VIP"

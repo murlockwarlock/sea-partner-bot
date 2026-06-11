@@ -99,6 +99,7 @@ class Package(Base):
     # Шаблон строки партнёра: {emoji}, {username}, {id}, {date}, {text}
     # Если NULL — используется "{emoji}{username}\nID {id} с {date} {text}"
     partner_line_template = Column(Text, nullable=True)
+    auto_text = Column(Text, default="")
     created_at = Column(DateTime, default=datetime.utcnow)
 
     partners = relationship("Partner", back_populates="package",
@@ -168,6 +169,9 @@ class Partner(Base):
     manual_start_date = Column(Boolean, default=False)
     manual_end_date = Column(Boolean, default=False)
     is_source_present = Column(Boolean, default=True)
+    first_seen_date = Column(Date, nullable=True)
+    is_hidden = Column(Boolean, default=False)
+    manual_username = Column(Boolean, default=False)
 
     added_by_admin_id = Column(BigInteger, nullable=True)   # кто добавил
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -293,6 +297,8 @@ def init_db():
             if "source_pg_id" not in package_columns:
                 conn.exec_driver_sql("ALTER TABLE packages ADD COLUMN source_pg_id BIGINT")
                 conn.exec_driver_sql("CREATE UNIQUE INDEX IF NOT EXISTS ix_packages_source_pg_id ON packages(source_pg_id)")
+            if "auto_text" not in package_columns:
+                conn.exec_driver_sql("ALTER TABLE packages ADD COLUMN auto_text TEXT DEFAULT ''")
             partner_columns = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(partners)").fetchall()}
             if "display_name" not in partner_columns:
                 conn.exec_driver_sql("ALTER TABLE partners ADD COLUMN display_name VARCHAR(200)")
@@ -323,6 +329,18 @@ def init_db():
             if "is_source_present" not in partner_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE partners ADD COLUMN is_source_present BOOLEAN DEFAULT 1"
+                )
+            if "first_seen_date" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN first_seen_date DATE"
+                )
+            if "is_hidden" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN is_hidden BOOLEAN DEFAULT 0"
+                )
+            if "manual_username" not in partner_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE partners ADD COLUMN manual_username BOOLEAN DEFAULT 0"
                 )
             location_columns = {
                 row[1] for row in conn.exec_driver_sql("PRAGMA table_info(locations)").fetchall()

@@ -214,9 +214,15 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                     existing.is_source_present = True
                     changed = True
                 expected_username = uname
-                if existing.username != expected_username:
+                if existing.username != expected_username and not existing.manual_username:
                     existing.username = expected_username
                     changed = True
+                elif existing.username != expected_username and existing.manual_username:
+                    pg_has_real = expected_username.startswith("@") and not expected_username.lstrip("@").isdigit()
+                    if pg_has_real:
+                        existing.username = expected_username
+                        existing.manual_username = False
+                        changed = True
                 if getattr(existing, "display_name", None) != display_name:
                     existing.display_name = display_name
                     changed = True
@@ -229,6 +235,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 expected_active = end >= date.today()
                 if existing.is_active != expected_active:
                     existing.is_active = expected_active
+                    changed = True
+                if not existing.first_seen_date:
+                    existing.first_seen_date = existing.start_date
                     changed = True
                 if changed:
                     updated_count += 1

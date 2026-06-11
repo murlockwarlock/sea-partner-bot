@@ -9,10 +9,12 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from bot.keyboards.admin_kb import (
     locations_kb, packages_kb, partners_kb, confirm_kb,
-    skip_kb, cancel_kb, main_menu_kb, partners_menu_kb
+    skip_kb, cancel_kb, main_menu_kb, partners_menu_kb,
+    hidden_partners_kb,
 )
 from bot.states import (
     AddPartner, UpdateStartDate, MovePartner, DeletePartner, PartnerAppearance,
+    ToggleHiddenPartner,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, notify_log_chat,
@@ -1398,6 +1400,237 @@ async def delete_partner_do(callback: CallbackQuery, state: FSMContext):
 
 
 # ════════════════════════════════════════════════════════════
+# СКРЫТЫЕ ПАРТНЁРЫ
+# ════════════════════════════════════════════════════════════
+
+def _hidden_location_partner_rows(db, location_id: int):
+    """Скрытые партнёры по всем пакетам в посте."""
+    packages = crud.get_packages_no_location(db) if location_id == 0 else crud.get_packages(db, location_id)
+    rows = []
+    for package in packages:
+        for partner in crud.get_hidden_partners(db, package.id):
+            rows.append((partner, package))
+    return sorted(
+        rows,
+        key=lambda item: (not item[0].is_long_term, item[0].position, item[0].id),
+    )
+
+
+def _hidden_paginate_and_kb(rows, loc_id: int, page: int):
+    """Строит кнопки для списка скрытых партнёров с пагинацией."""
+    items = []
+    for idx, (partner, _pkg) in enumerate(rows):
+        pkg = _pkg
+        pkg_name = pkg.name if pkg else "?"
+        label = f"🙈 {partner.username} ({pkg_name})"
+        items.append((idx, label))
+
+    header = ""
+    current = []
+    current_size = 0
+    pages = []
+    for idx, line in items:
+        if current and current_size + len(line) + 1 > 3800:
+            pages.append(current)
+            current = [(idx, line)]
+            current_size = len(line) + 1
+        else:
+            current.append((idx, line))
+            current_size += len(line) + 1
+    if current:
+        pages.append(current)
+    if not pages:
+        pages = [[]]
+    total_pages = len(pages)
+    page = max(0, min(page, total_pages - 1))
+    page_items = pages[page]
+
+    page_partner_objs = [rows[idx] for idx, _ in page_items]
+    buttons = [
+        [InlineKeyboardButton(
+            text=f"🙈 {p.username} ({pkg.name if pkg else '?'})",
+            callback_data=f"unhide_prtn:{loc_id}:{p.id}"
+        )]
+        for p, pkg in page_partner_objs
+    ]
+    nav = []
+    if total_pages > 1:
+        if page > 0:
+            nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"hidden_list:{loc_id}:{page - 1}"))
+        nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton(text="➡️", callback_data=f"hidden_list:{loc_id}:{page + 1}"))
+        buttons.append(nav)
+    buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:partners")])
+    return buttons, total_pages
+
+
+@router.callback_query(F.data == "partner:hidden")
+async def hidden_partners_start(callback: CallbackQuery, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    locations = crud.get_locations(db)
+    db.close()
+    await state.set_state(ToggleHiddenPartner.choose_location)
+    await callback.message.edit_text(
+        "🙈 <b>Скрытые партнёры</b>\n\n📍 Выберите пост:",
+        reply_markup=locations_kb(locations, "hidden_loc", back_cb="menu:partners", include_no_location=True)
+    )
+    await callback.answer()
+
+
+@router.callback_query(ToggleHiddenPartner.choose_location, F.data.startswith("hidden_loc:"))
+async def hidden_partners_location(callback: CallbackQuery, state: FSMContext):
+    loc_id = int(callback.data.split(":")[1])
+    db = SessionLocal()
+    try:
+        rows = _hidden_location_partner_rows(db, loc_id)
+    finally:
+        db.close()
+    if not rows:
+        await callback.answer("Нет скрытых партнёров.", show_alert=True)
+        return
+    await state.update_data(hidden_loc_id=loc_id, hidden_page=0)
+    await state.set_state(ToggleHiddenPartner.choose_partner)
+    buttons, _ = _hidden_paginate_and_kb(rows, loc_id, 0)
+    await callback.message.edit_text(
+        f"🙈 <b>Скрытые партнёры</b> — найдено: {len(rows)}\n\n"
+        "Нажмите на партнёра чтобы показать, или отправьте ID / @username:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+    )
+    await callback.answer()
+
+
+@router.callback_query(ToggleHiddenPartner.choose_partner, F.data.startswith("hidden_list:"))
+async def hidden_partners_page(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    page = int(parts[2])
+    db = SessionLocal()
+    try:
+        rows = _hidden_location_partner_rows(db, loc_id)
+    finally:
+        db.close()
+    await state.update_data(hidden_page=page)
+    buttons, _ = _hidden_paginate_and_kb(rows, loc_id, page)
+    await callback.message.edit_text(
+        f"🙈 <b>Скрытые партнёры</b> — найдено: {len(rows)}\n\n"
+        "Нажмите на партнёра чтобы показать, или отправьте ID / @username:",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+    )
+    await callback.answer()
+
+
+@router.callback_query(ToggleHiddenPartner.choose_partner, F.data.startswith("unhide_prtn:"))
+async def unhide_partner_do(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    partner_id = int(parts[2])
+    admin_id, admin_username = get_admin_info(callback.from_user)
+    db = SessionLocal()
+    try:
+        partner = crud.toggle_partner_hidden(db, partner_id, admin_id=admin_id, admin_username=admin_username)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        db.commit()
+        await notify_log_chat(
+            callback.bot,
+            f"🙈 [{admin_username or admin_id}] показал партнера {partner.username}"
+        )
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+
+        rows = _hidden_location_partner_rows(db, loc_id)
+        data = await state.get_data()
+        page = data.get("hidden_page", 0)
+        if not rows:
+            await callback.message.edit_text(
+                "✅ Все партнёры показаны. Скрытых нет.",
+                reply_markup=cancel_kb("menu:partners")
+            )
+        else:
+            buttons, total_pages = _hidden_paginate_and_kb(rows, loc_id, page)
+            if page >= total_pages:
+                page = max(0, total_pages - 1)
+                buttons, _ = _hidden_paginate_and_kb(rows, loc_id, page)
+                await state.update_data(hidden_page=page)
+            await callback.message.edit_text(
+                f"✅ <b>{partner.username}</b> показан.\n\n"
+                f"🙈 Скрытых осталось: {len(rows)}\n\n"
+                "Нажмите на партнёра чтобы показать, или отправьте ID / @username:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+            )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.message(ToggleHiddenPartner.choose_partner)
+async def hidden_partner_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    data = await state.get_data()
+    loc_id = data.get("hidden_loc_id", 0)
+    try:
+        rows = _hidden_location_partner_rows(db, loc_id)
+        candidates = [partner for partner, _pkg in rows]
+        matches = _find_partners(candidates, text)
+        if not matches:
+            await message.answer(
+                "❌ Скрытый партнёр с таким ID или username не найден.",
+                reply_markup=cancel_kb("menu:partners"),
+            )
+            return
+        if len(matches) > 1:
+            buttons = []
+            for partner in matches:
+                pkg = crud.get_package(db, partner.package_id)
+                pkg_name = pkg.name if pkg else f"ID {partner.package_id}"
+                buttons.append([InlineKeyboardButton(
+                    text=f"🙈 {partner.username} ({pkg_name})",
+                    callback_data=f"unhide_prtn:{loc_id}:{partner.id}",
+                )])
+            buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data="menu:partners")])
+            await message.answer(
+                "Найдено несколько скрытых записей. Выберите:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            )
+            return
+        partner = matches[0]
+        admin_id, admin_username = get_admin_info(message.from_user)
+        crud.toggle_partner_hidden(db, partner.id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await notify_log_chat(
+            message.bot,
+            f"🙈 [{admin_username or admin_id}] показал партнера {partner.username}"
+        )
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+        remaining = _hidden_location_partner_rows(db, loc_id)
+        await message.answer(
+            f"✅ Партнёр <b>{partner.username}</b> показан.\n"
+            f"🙈 Скрытых осталось: {len(remaining)}",
+            reply_markup=cancel_kb("menu:partners"),
+        )
+    finally:
+        db.close()
+
+
+# ════════════════════════════════════════════════════════════
 # КНОПКИ НАЗАД
 # ════════════════════════════════════════════════════════════
 
@@ -1553,3 +1786,9 @@ async def back_del_p_package(callback: CallbackQuery, state: FSMContext):
 async def back_del_p_partner(callback: CallbackQuery, state: FSMContext):
     await _show_partner_picker(callback, state, "del_prtn", DeletePartner.choose_partner,
                                "back:del_p:package", show_status=True)
+
+
+# -- hidden partners back
+@router.callback_query(F.data == "back:hidden:location")
+async def back_hidden_location(callback: CallbackQuery, state: FSMContext):
+    await _show_location_picker(callback, state, "hidden_loc", ToggleHiddenPartner.choose_location, "menu:partners")

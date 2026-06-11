@@ -71,7 +71,8 @@ async def _ensure_client():
     return client
 
 
-def format_partner_line(partner: Partner, template: str | None = None) -> str:
+def format_partner_line(partner: Partner, template: str | None = None,
+                        package_auto_text: str = "") -> str:
     """
     Форматирует строку партнёра по шаблону.
     Переменные: {username}, {id}, {date}, {emoji}, {text}
@@ -122,7 +123,12 @@ def format_partner_line(partner: Partner, template: str | None = None) -> str:
 
     lines = [re.sub(r"\s+", " ", line).strip() for line in result.split("\n")]
     lines = [line for line in lines if line]
-    return "\n".join(lines)
+    text = "\n".join(lines)
+    if package_auto_text:
+        auto = package_auto_text.strip()
+        if auto:
+            text = f"{text} {auto}"
+    return text
 
 
 def _custom_emoji_for_pyrogram(text: str) -> str:
@@ -200,7 +206,8 @@ def _compose_post_text(header: str, long_term_lines: list[str],
     return "\n".join(sections) or "Список пуст."
 
 
-def _partner_groups(partners: list[Partner], template: str) -> tuple[list[str], list[str]]:
+def _partner_groups(partners: list[Partner], template: str,
+                    package_auto_text: str = "") -> tuple[list[str], list[str]]:
     long_term = sorted(
         (p for p in partners if p.is_long_term),
         key=lambda p: (p.position, p.id),
@@ -210,8 +217,8 @@ def _partner_groups(partners: list[Partner], template: str) -> tuple[list[str], 
         key=lambda p: (p.position, p.id),
     )
     return (
-        [format_partner_line(p, template) for p in long_term],
-        [format_partner_line(p, template) for p in new],
+        [format_partner_line(p, template, package_auto_text) for p in long_term],
+        [format_partner_line(p, template, package_auto_text) for p in new],
     )
 
 
@@ -238,13 +245,14 @@ def _compose_combined_post_text(post_packages: list[Package],
 
         pt = loc_pt or getattr(package, "partner_line_template", None)
         partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-        active_partners = [p for p in package.partners if p.is_active]
+        pkg_auto_text = (getattr(package, "auto_text", None) or "").strip()
+        active_partners = [p for p in package.partners if p.is_active and not p.is_hidden]
         long_term_rows.extend(
-            (p.position, p.id, format_partner_line(p, partner_template))
+            (p.position, p.id, format_partner_line(p, partner_template, pkg_auto_text))
             for p in active_partners if p.is_long_term
         )
         new_rows.extend(
-            (p.position, p.id, format_partner_line(p, partner_template))
+            (p.position, p.id, format_partner_line(p, partner_template, pkg_auto_text))
             for p in active_partners if not p.is_long_term
         )
 
@@ -301,7 +309,9 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
 
     pt = loc_pt or getattr(package, "partner_line_template", None)
     partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-    long_term_lines, new_lines = _partner_groups(active_partners, partner_template)
+    pkg_auto_text = (getattr(package, "auto_text", None) or "").strip()
+    visible_partners = [p for p in active_partners if not p.is_hidden]
+    long_term_lines, new_lines = _partner_groups(visible_partners, partner_template, pkg_auto_text)
     text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     if not for_aiogram:
         text = _custom_emoji_for_pyrogram(text)
@@ -315,7 +325,9 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
     header, middle, footer, loc_pt = _prepare_template_text(package, for_aiogram)
     pt = loc_pt or getattr(package, "partner_line_template", None)
     partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
-    long_term_lines, new_lines = _partner_groups(active_partners, partner_template)
+    pkg_auto_text = (getattr(package, "auto_text", None) or "").strip()
+    visible_partners = [p for p in active_partners if not p.is_hidden]
+    long_term_lines, new_lines = _partner_groups(visible_partners, partner_template, pkg_auto_text)
     partner_lines = (
         [(True, line) for line in long_term_lines]
         + [(False, line) for line in new_lines]
@@ -449,7 +461,7 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     if not channel_posts:
         return 0, 0
 
-    active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
+    active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
     texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
 
     ok, fail = 0, 0
@@ -476,7 +488,7 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     if not channel_posts:
         return []
 
-    active_partners = sorted([p for p in package.partners if p.is_active], key=lambda p: p.position)
+    active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
     texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
 
     results: list[PostUpdateResult] = []

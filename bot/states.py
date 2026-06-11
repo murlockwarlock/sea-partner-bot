@@ -30,6 +30,8 @@ class PartnerAppearance(StatesGroup):
 class BotSettings(StatesGroup):
     enter_log_chat = State()
     enter_notification_chat = State()
+    enter_verified_months = State()
+    enter_verified_removal_days = State()
 
 
 class MovePartner(StatesGroup):
@@ -144,3 +146,13 @@ class MovePackage(StatesGroup):
     choose_location_from = State()
     choose_package = State()
     choose_location_to = State()
+
+
+class EditPackageAutoText(StatesGroup):
+    enter_text = State()
+
+
+class ToggleHiddenPartner(StatesGroup):
+    choose_location = State()
+    choose_partner = State()
+    search_hidden = State()

@@ -1,6 +1,7 @@
 """Хендлеры: посты, пакеты. С предпросмотром, логированием, кнопками назад."""
 
 import html
+import logging
 import re
 
 from aiogram import Router, F
@@ -19,6 +20,7 @@ from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
     DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
     BindLocationPost, MovePartner, UpdateStartDate, PartnerAppearance,
+    EditPackageAutoText, ToggleHiddenPartner,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -29,10 +31,39 @@ from database import crud
 from userbot.editor import update_package_posts, update_package_posts_detailed, build_post_text
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 TG_EMOJI_RE = re.compile(r'<tg-emoji\s+emoji-id="[^"]+">(.*?)</tg-emoji>')
 CURRENT_TEXT_PREVIEW_LIMIT = 1200
 REFRESH_REPORT_LIMIT = 3900
+
+
+async def _auto_sync_if_configured(db, bot, affected_package_ids: set[int] | None = None):
+    """Автоматическая синхронизация с PG, если настроена. Обновляет посты."""
+    from config import PG_DATABASE_URL
+    if not PG_DATABASE_URL:
+        return
+    import asyncio
+    from database.postgres_sync import sync_partners_from_pg
+    try:
+        loop = asyncio.get_event_loop()
+        res = await loop.run_in_executor(None, sync_partners_from_pg, db)
+        if res.get("error"):
+            logger.warning(f"Auto PG sync error: {res['error']}")
+            return
+        pkg_ids = res.get("affected_package_ids") or []
+        if affected_package_ids:
+            pkg_ids = list(set(pkg_ids) | affected_package_ids)
+        for pkg_id in pkg_ids:
+            package = crud.get_package(db, pkg_id)
+            if not package:
+                continue
+            db.refresh(package)
+            channel_posts = crud.get_channel_posts(db, pkg_id)
+            if channel_posts:
+                await update_package_posts(package, channel_posts)
+    except Exception as e:
+        logger.warning(f"Auto PG sync exception: {e}")
 
 
 def _bind_package_id_button() -> list[list[InlineKeyboardButton]]:
@@ -88,14 +119,7 @@ def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboar
     loc_back = f"loc_open:{location_id}" if location_id else "location:list"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="👥 Партнёры", callback_data=f"pkgact:partners:{package_id}")],
-        [InlineKeyboardButton(text="📌 Привязать пост", callback_data=f"pkgact:bind:{package_id}")],
-        [
-            InlineKeyboardButton(text="🔍 Предпросмотр", callback_data=f"pkgact:preview:{package_id}"),
-            InlineKeyboardButton(text="ℹ️ Посты", callback_data=f"pkgact:posts:{package_id}"),
-        ],
-        [InlineKeyboardButton(text="✏️ Оформление поста", callback_data=f"pkgact:template:{package_id}")],
-        [InlineKeyboardButton(text="🔔 Уведомления", callback_data=f"pkgact:admin:{package_id}")],
-        [InlineKeyboardButton(text="🗑 Удалить пакет", callback_data=f"pkgact:delete:{package_id}")],
+        [InlineKeyboardButton(text="📝 Авто-текст пакета", callback_data=f"pkgact:auto_text:{package_id}")],
         [InlineKeyboardButton(text="⬅️ Назад к пакетам", callback_data=loc_back)],
     ])
 
@@ -108,6 +132,25 @@ def _partner_move_label(partner) -> str:
         name = f"@{username.lstrip('@')}"
     account_id = partner.telegram_id or username.lstrip("@") or partner.id
     return f"{name} | ID {account_id}"
+
+
+def _find_partners(candidates, query: str):
+    value = query.strip()
+    if value.isdigit():
+        lookup_id = int(value)
+        by_telegram_id = [
+            partner for partner in candidates if partner.telegram_id == lookup_id
+        ]
+        if by_telegram_id:
+            return by_telegram_id
+        return [partner for partner in candidates if partner.id == lookup_id]
+    username = value.lower().lstrip("@")
+    if not username:
+        return []
+    return [
+        partner for partner in candidates
+        if (partner.username or "").lower().lstrip("@") == username
+    ]
 
 
 def _flat_location_partner_rows(db, location_id: int):
@@ -533,6 +576,377 @@ async def card_partners_all(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+@router.callback_query(F.data.startswith("cp_hide:"))
+async def card_partner_hide(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    partner_id = int(parts[2])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        partner = crud.toggle_partner_hidden(db, partner_id,
+                                             admin_id=callback.from_user.id,
+                                             admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        db.commit()
+        action = "скрыт" if partner.is_hidden else "показан"
+        await notify_log_chat(
+            callback.bot,
+            f"🙈 [{callback.from_user.username or callback.from_user.id}] {action} партнера {partner.username}"
+        )
+        db.refresh(partner)
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+
+        # Обновляем список с актуальными эмодзи
+        rows = _flat_location_partner_rows(db, loc_id)
+        data = await state.get_data()
+        page = data.get("hide_page", 0)
+        button_items = []
+        for idx, (p, _pkg) in enumerate(rows):
+            icon = "🙈" if p.is_hidden else "👤"
+            label = f"{icon} {_partner_move_label(p)}"
+            button_items.append((idx, label))
+        page_items, total_pages = _paginate_lines_by_chars(
+            button_items, header="", page=page, per_page_chars=3800,
+        )
+        page_partner_objs = [rows[idx] for idx, _ in page_items]
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"{'🙈' if p.is_hidden else '👤'} {_partner_move_label(p)}",
+                callback_data=f"cp_hide:{loc_id}:{p.id}"
+            )]
+            for p, _pkg in page_partner_objs
+        ]
+        nav = []
+        if total_pages > 1:
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"cp_hide_start:{loc_id}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton(text="➡️", callback_data=f"cp_hide_start:{loc_id}:{page + 1}"))
+            buttons.append(nav)
+        buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+        await callback.message.edit_text(
+            "🙈 <b>Скрыть/показать партнёра</b>\n\n"
+            "🙈 = скрыт (не отображается в посте)\n"
+            "👤 = видимый\n\n"
+            f"✅ {partner.username} — {action}",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("cp_hide_start:"))
+async def card_partner_hide_start(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    page = int(parts[2]) if len(parts) > 2 else 0
+    db = SessionLocal()
+    try:
+        rows = _flat_location_partner_rows(db, loc_id)
+        if not rows:
+            await callback.answer("Нет партнёров.", show_alert=True)
+            return
+
+        button_items: list[tuple[int, str]] = []
+        for idx, (partner, _pkg) in enumerate(rows):
+            icon = "🙈" if partner.is_hidden else "👤"
+            label = f"{icon} {_partner_move_label(partner)}"
+            button_items.append((idx, label))
+
+        page_items, total_pages = _paginate_lines_by_chars(
+            button_items, header="", page=page, per_page_chars=3800,
+        )
+        page_partner_objs = [rows[idx] for idx, _ in page_items]
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"{'🙈' if p.is_hidden else '👤'} {_partner_move_label(p)}",
+                callback_data=f"cp_hide:{loc_id}:{p.id}"
+            )]
+            for p, _pkg in page_partner_objs
+        ]
+        nav = []
+        if total_pages > 1:
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"cp_hide_start:{loc_id}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton(text="➡️", callback_data=f"cp_hide_start:{loc_id}:{page + 1}"))
+            buttons.append(nav)
+        buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+
+        await state.update_data(location_id=loc_id, hide_loc_id=loc_id, hide_page=page)
+        await state.set_state(ToggleHiddenPartner.choose_partner)
+        await callback.message.edit_text(
+            "🙈 <b>Скрыть/показать партнёра</b>\n\n"
+            "🙈 = скрыт (не отображается в посте)\n"
+            "👤 = видимый\n\n"
+            "Нажмите на партнёра или отправьте его ID / @username:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.message(ToggleHiddenPartner.choose_partner)
+async def card_partner_hide_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    data = await state.get_data()
+    loc_id = data.get("hide_loc_id", 0)
+    back_cb = f"card_partners:{loc_id}"
+    try:
+        rows = _flat_location_partner_rows(db, loc_id)
+        candidates = [partner for partner, _pkg in rows]
+        matches = _find_partners(candidates, text)
+        if not matches:
+            await message.answer(
+                "❌ Партнёр с таким ID или username не найден.",
+                reply_markup=cancel_kb(back_cb),
+            )
+            return
+        if len(matches) > 1:
+            buttons = []
+            for partner in matches:
+                pkg = crud.get_package(db, partner.package_id)
+                pkg_name = pkg.name if pkg else f"ID {partner.package_id}"
+                icon = "🙈" if partner.is_hidden else "👤"
+                buttons.append([InlineKeyboardButton(
+                    text=f"{icon} {partner.username} — {pkg_name}",
+                    callback_data=f"cp_hide:{loc_id}:{partner.id}",
+                )])
+            buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cb)])
+            await message.answer(
+                "Найдено несколько записей. Выберите нужную:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            )
+            return
+        partner = matches[0]
+        admin_id, admin_username = get_admin_info(message.from_user)
+        crud.toggle_partner_hidden(db, partner.id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        action = "скрыт" if partner.is_hidden else "показан"
+        await notify_log_chat(
+            message.bot,
+            f"🙈 [{admin_username or admin_id}] {action} партнера {partner.username}"
+        )
+        db.refresh(partner)
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+        await message.answer(
+            f"✅ Партнёр <b>{partner.username}</b> {action}.",
+            reply_markup=cancel_kb(back_cb),
+        )
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data.startswith("cp_hidden_list:"))
+async def card_hidden_list(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    page = int(parts[2]) if len(parts) > 2 else 0
+    db = SessionLocal()
+    try:
+        packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+        rows = []
+        for pkg in packages:
+            for p in crud.get_hidden_partners(db, pkg.id):
+                rows.append((p, pkg))
+        rows.sort(key=lambda x: (not x[0].is_long_term, x[0].position, x[0].id))
+
+        if not rows:
+            await callback.answer("Нет скрытых партнёров.", show_alert=True)
+            return
+
+        button_items = []
+        for idx, (p, pkg) in enumerate(rows):
+            label = f"🙈 {p.username} ({pkg.name})"
+            button_items.append((idx, label))
+
+        page_items, total_pages = _paginate_lines_by_chars(
+            button_items, header="", page=page, per_page_chars=3800,
+        )
+        page_objs = [rows[idx] for idx, _ in page_items]
+        buttons = [
+            [InlineKeyboardButton(
+                text=f"🙈 {p.username} ({pkg.name})",
+                callback_data=f"cp_unhide:{loc_id}:{p.id}"
+            )]
+            for p, pkg in page_objs
+        ]
+        nav = []
+        if total_pages > 1:
+            if page > 0:
+                nav.append(InlineKeyboardButton(text="⬅️", callback_data=f"cp_hidden_list:{loc_id}:{page - 1}"))
+            nav.append(InlineKeyboardButton(text=f"{page + 1}/{total_pages}", callback_data="noop"))
+            if page < total_pages - 1:
+                nav.append(InlineKeyboardButton(text="➡️", callback_data=f"cp_hidden_list:{loc_id}:{page + 1}"))
+            buttons.append(nav)
+        buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+
+        await state.update_data(hidden_loc_id=loc_id, hidden_page=page)
+        await state.set_state(ToggleHiddenPartner.search_hidden)
+        await callback.message.edit_text(
+            f"🙈 <b>Скрытые партнёры</b> — {len(rows)} шт.\n\n"
+            "Нажмите чтобы показать, или отправьте ID / @username:",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.message(ToggleHiddenPartner.search_hidden)
+async def card_hidden_find_by_id(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    text = (message.text or "").strip()
+    data = await state.get_data()
+    loc_id = data.get("hidden_loc_id", 0)
+    try:
+        packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+        all_hidden = []
+        for pkg in packages:
+            for p in crud.get_hidden_partners(db, pkg.id):
+                all_hidden.append(p)
+
+        matches = _find_partners(all_hidden, text)
+        if not matches:
+            await message.answer(
+                "❌ Скрытый партнёр с таким ID или username не найден.",
+                reply_markup=cancel_kb(f"card_partners:{loc_id}"),
+            )
+            return
+        if len(matches) > 1:
+            buttons = []
+            for partner in matches:
+                pkg = crud.get_package(db, partner.package_id)
+                pkg_name = pkg.name if pkg else f"ID {partner.package_id}"
+                buttons.append([InlineKeyboardButton(
+                    text=f"🙈 {partner.username} ({pkg_name})",
+                    callback_data=f"cp_unhide:{loc_id}:{partner.id}",
+                )])
+            buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+            await message.answer(
+                "Найдено несколько скрытых записей. Выберите:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),
+            )
+            return
+        partner = matches[0]
+        admin_id, admin_username = get_admin_info(message.from_user)
+        crud.toggle_partner_hidden(db, partner.id, admin_id=admin_id, admin_username=admin_username)
+        db.commit()
+        await notify_log_chat(
+            message.bot,
+            f"🙈 [{admin_username or admin_id}] показал партнера {partner.username}"
+        )
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+        remaining = sum(len(crud.get_hidden_partners(db, p.id)) for p in packages)
+        await message.answer(
+            f"✅ Партнёр <b>{partner.username}</b> показан.\n"
+            f"🙈 Скрытых осталось: {remaining}",
+            reply_markup=cancel_kb(f"card_partners:{loc_id}"),
+        )
+    finally:
+        db.close()
+
+
+@router.callback_query(F.data.startswith("cp_unhide:"))
+async def card_unhide_do(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    partner_id = int(parts[2])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        partner = crud.toggle_partner_hidden(db, partner_id,
+                                             admin_id=callback.from_user.id,
+                                             admin_username=f"@{callback.from_user.username}" if callback.from_user.username else None)
+        if not partner:
+            await callback.answer("Партнёр не найден.", show_alert=True)
+            return
+        db.commit()
+        await notify_log_chat(
+            callback.bot,
+            f"🙈 [{callback.from_user.username or callback.from_user.id}] показал партнера {partner.username}"
+        )
+        db.refresh(partner)
+        pkg = crud.get_package(db, partner.package_id)
+        if pkg:
+            db.refresh(pkg)
+            channel_posts = crud.get_channel_posts(db, pkg.id)
+            if channel_posts:
+                await update_package_posts(pkg, channel_posts)
+
+        packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+        rows = []
+        for p_pkg in packages:
+            for p in crud.get_hidden_partners(db, p_pkg.id):
+                rows.append((p, p_pkg))
+        rows.sort(key=lambda x: (not x[0].is_long_term, x[0].position, x[0].id))
+
+        if not rows:
+            await callback.message.edit_text(
+                "✅ Все партнёры показаны. Скрытых нет.",
+                reply_markup=cancel_kb(f"card_partners:{loc_id}")
+            )
+        else:
+            button_items = []
+            for idx, (p, p_pkg) in enumerate(rows):
+                label = f"🙈 {p.username} ({p_pkg.name})"
+                button_items.append((idx, label))
+            page_items, total_pages = _paginate_lines_by_chars(
+                button_items, header="", page=0, per_page_chars=3800,
+            )
+            page_objs = [rows[idx] for idx, _ in page_items]
+            buttons = [
+                [InlineKeyboardButton(
+                    text=f"🙈 {p.username} ({p_pkg.name})",
+                    callback_data=f"cp_unhide:{loc_id}:{p.id}"
+                )]
+                for p, p_pkg in page_objs
+            ]
+            buttons.append([InlineKeyboardButton(text="⬅️ Назад", callback_data=f"card_partners:{loc_id}")])
+            await callback.message.edit_text(
+                f"✅ <b>{partner.username}</b> показан.\n\n"
+                f"🙈 Скрытых осталось: {len(rows)}\n\n"
+                "Нажмите чтобы показать:",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons)
+            )
+    finally:
+        db.close()
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("cp_move:"))
 async def card_partner_move_start(callback: CallbackQuery, state: FSMContext):
     parts = callback.data.split(":")
@@ -791,8 +1205,10 @@ async def card_preview(callback: CallbackQuery, state: FSMContext):
             all_partners.extend([p for p in pkg.partners if p.is_active])
 
         class LocObj:
+            id = 0
             header_text = loc.header_text or ""
             footer_text = loc.footer_text or ""
+            middle_text = loc.middle_text or ""
             partner_line_template = loc.partner_line_template
             name = loc.name
             location = loc
@@ -961,6 +1377,7 @@ async def location_package_attach_do(callback: CallbackQuery, state: FSMContext)
             admin_id=callback.from_user.id, admin_username=admin_username,
         )
         db.commit()
+        await _auto_sync_if_configured(db, callback.bot, {pkg_id})
         await state.clear()
         await notify_log_chat(
             callback.bot,
@@ -1138,7 +1555,6 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
             await callback.answer("Пакет не найден.", show_alert=True)
             return
         partners = crud.get_partners(db, pkg_id)
-        posts = crud.get_channel_posts(db, pkg_id)
         active_count = sum(1 for partner in partners if partner.is_active)
         loc_ids = crud.get_package_location_ids(db, pkg_id)
         state_data = await state.get_data()
@@ -1149,13 +1565,13 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
             cur_loc_obj = crud.get_location(db, cur_loc)
             if cur_loc_obj:
                 loc_label = f"{cur_loc_obj.emoji} {cur_loc_obj.name}".strip()
+        auto_text_display = (pkg.auto_text or "").strip() or "нет"
+        pg_id_display = f"PG ID {pkg.source_pg_id}" if pkg.source_pg_id else "локальный"
         await callback.message.edit_text(
-            f"📦 <b>{format_package_ref(pkg)}</b>\n\n"
+            f"📦 <b>{pkg.emoji} {pkg.name}</b> ({pg_id_display})\n\n"
             f"📍 Пост: <b>{loc_label}</b>\n"
             f"👥 Партнёров: <b>{active_count}</b> активных / <b>{len(partners)}</b> всего\n"
-            f"📌 Постов: <b>{len(posts)}</b>\n"
-            f"🖼 Медиа: <b>{len(pkg.media)}</b>\n"
-            f"🔔 Уведомления: <code>{pkg.notification_admin_id or 'не назначен'}</code>",
+            f"📝 Авто-текст: {auto_text_display}",
             reply_markup=_package_panel_kb(pkg_id, cur_loc)
         )
     finally:
@@ -1800,6 +2216,7 @@ async def package_move_confirm(callback: CallbackQuery, state: FSMContext):
             new_value={"location_id": loc_to}, package_id=pkg.id
         )
         db.commit()
+        await _auto_sync_if_configured(db, callback.bot, {pkg_id})
         db.refresh(pkg)
         channel_posts = crud.get_channel_posts(db, pkg.id)
         if channel_posts:
@@ -2035,9 +2452,75 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             )
             await callback.answer()
             return
+
+        if action == "auto_text":
+            current = (pkg.auto_text or "").strip() or "не задан"
+            await state.update_data(auto_text_pkg_id=pkg_id)
+            await state.set_state(EditPackageAutoText.enter_text)
+            await callback.message.edit_text(
+                f"📝 <b>Авто-текст пакета</b>\n\n"
+                f"Пакет: {format_package_ref(pkg)}\n"
+                f"Текущий авто-текст: {current}\n\n"
+                "Отправьте текст, который будет автоматически добавлен к каждой строке партнёра.\n"
+                "Поддерживается HTML и <tg-emoji>.\n\n"
+                "Отправьте <code>-</code> чтобы удалить авто-текст.",
+                reply_markup=cancel_kb(f"pkg_panel:{pkg_id}")
+            )
+            await callback.answer()
+            return
     finally:
         db.close()
     await callback.answer()
+
+
+@router.message(EditPackageAutoText.enter_text)
+async def package_auto_text_save(message: Message, state: FSMContext):
+    db = SessionLocal()
+    if not await admin_only(message, db):
+        db.close()
+        return
+    data = await state.get_data()
+    pkg_id = data.get("auto_text_pkg_id")
+    if not pkg_id:
+        await message.answer("❌ Пакет не выбран.", reply_markup=main_menu_kb())
+        db.close()
+        await state.clear()
+        return
+    text = (message.html_text or "").strip()
+    if text == "-":
+        text = ""
+    admin_id, admin_username = get_admin_info(message.from_user)
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        if not pkg:
+            await message.answer("❌ Пакет не найден.", reply_markup=main_menu_kb())
+            db.close()
+            await state.clear()
+            return
+        old = pkg.auto_text or ""
+        pkg.auto_text = text
+        crud.log(db, admin_id=admin_id, admin_username=admin_username,
+                 entity_type="package", entity_id=pkg.id, entity_name=pkg.name,
+                 action="update", old_value={"auto_text": old}, new_value={"auto_text": text},
+                 package_id=pkg.id)
+        db.commit()
+        db.refresh(pkg)
+        channel_posts = crud.get_channel_posts(db, pkg_id)
+        if channel_posts:
+            await update_package_posts(pkg, channel_posts)
+        loc_ids = crud.get_package_location_ids(db, pkg_id)
+        cur_loc = loc_ids[0] if loc_ids else 0
+        display = text or "удалён"
+        await state.clear()
+        await message.answer(
+            f"✅ Авто-текст пакета обновлён: {display}",
+            reply_markup=_package_panel_kb(pkg_id, cur_loc)
+        )
+    except Exception as e:
+        db.rollback()
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=main_menu_kb())
+    finally:
+        db.close()
 
 
 # ════════════════════════════════════════════════════════════
@@ -2313,6 +2796,8 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         package_refs = [format_package_ref(package, location) for package in packages]
         post_ref = format_post_ref(data["channel_id"], data["message_id"])
         db.commit()
+        pkg_ids = set(package_ids)
+        await _auto_sync_if_configured(db, bot, pkg_ids)
     except Exception as e:
         db.rollback()
         await state.clear()

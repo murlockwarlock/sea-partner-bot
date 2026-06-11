@@ -80,8 +80,20 @@ async def check_and_update_partners(bot=None):
         for partner in group_changes:
             logger.info(f"  ↕️ Переведён в группу 6+ месяцев: {partner.username}")
 
+        from database.crud import get_verified_months, is_long_term_partner, get_setting
+        months = get_verified_months(db)
+        removal_days_str = get_setting(db, "verified_removal_days")
+        removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
+
         expired = crud.get_expired_partners(db)
         for partner in expired:
+            is_verified = is_long_term_partner(partner.start_date, months=months)
+            if is_verified and removal_days > 0:
+                from datetime import date
+                days_overdue = (date.today() - partner.end_date).days
+                if days_overdue < removal_days:
+                    logger.info(f"  ⏳ Проверенный партнёр {partner.username} — ожидание удаления ({days_overdue}/{removal_days} дн.)")
+                    continue
             crud.deactivate_partner(db, partner.id, admin_id=None, admin_username=None)
             affected_package_ids.add(partner.package_id)
             logger.info(f"  ❌ Деактивирован: {partner.username} (истёк {partner.end_date})")
@@ -150,18 +162,33 @@ async def notify_expiring_today(bot=None):
         for p in partners:
             pkg_map.setdefault(p.package_id, []).append(p)
 
+        # Одно сообщение для глобального чата уведомлений
+        global_lines = [f"⚠️ <b>Сегодня истекает {len(partners)} партнёров в {len(pkg_map)} пакетах:</b>"]
         for pkg_id, pkg_partners in pkg_map.items():
             pkg = crud.get_package(db, pkg_id)
+            pkg_name = format_package_ref(pkg) if pkg else f"ID {pkg_id}"
+            names = ", ".join(p.username for p in pkg_partners)
+            global_lines.append(f"• {pkg_name}: {names}")
+        global_msg = "\n".join(global_lines)
+        await notify_notification_chat(bot, global_msg)
 
-            msg = f"⚠️ <b>Сегодня истекает пакет:</b>\nПакет: {format_package_ref(pkg) if pkg else f'ID {pkg_id}'}\n"
+        # Пакетные получатели — группируем по location, чтобы не спамить
+        sent_admins: set[int] = set()
+        for pkg_id, pkg_partners in pkg_map.items():
+            pkg = crud.get_package(db, pkg_id)
+            if not pkg:
+                continue
+            admin_ids = crud.get_package_notification_admin_ids(db, pkg.id)
+            msg = f"⚠️ <b>Сегодня истекает:</b>\nПакет: {format_package_ref(pkg)}\n"
             msg += "\n".join(f"  • {p.username}" for p in pkg_partners)
-
-            # Глобальные уведомления включают все пакеты из БД, даже без поста.
-            await notify_notification_chat(bot, msg)
-
-            # Пакетные получатели получают только привязанные к постам пакеты.
-            if pkg:
-                await _send_to_package_admins(bot, db, pkg, msg)
+            for admin_id in admin_ids:
+                if admin_id in sent_admins:
+                    continue
+                sent_admins.add(admin_id)
+                try:
+                    await bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")
+                except Exception as e:
+                    logger.error(f"Не удалось отправить уведомление {admin_id}: {e}")
 
         logger.info(f"⏰ Уведомления об истекающих партнёрах отправлены ({len(pkg_map)} пакетов, {len(partners)} партнёров).")
 
@@ -172,11 +199,10 @@ async def notify_expiring_today(bot=None):
 
 
 async def scheduled_pg_sync(bot=None):
-    """03:00 МСК — автоматическая синхронизация партнёров из PostgreSQL."""
+    """Каждые 5 минут — автоматическая синхронизация партнёров из PostgreSQL."""
     from bot.utils import notify_log_chat, format_package_ref
     from database.postgres_sync import sync_partners_from_pg
 
-    logger.info("⏰ Авто-синхронизация PG...")
     db = SessionLocal()
     try:
         import asyncio
@@ -187,19 +213,22 @@ async def scheduled_pg_sync(bot=None):
             if bot:
                 await notify_log_chat(bot, f"❌ Авто-синхронизация PG: ошибка — {res['error']}")
         else:
-            msg = (f"🔄 Авто-синхронизация PG завершена.\n"
-                   f"Новых партнёров: {res.get('added', 0)}, "
-                   f"удалено связей: {res.get('deleted', 0)}, "
-                   f"постов: {res.get('posts_added', 0)}, "
-                    f"постов назначено: {res.get('locations_fixed', 0)}")
-            logger.info(msg)
-            if bot and (
+            has_changes = (
                 res.get("added", 0)
                 or res.get("updated", 0)
                 or res.get("deleted", 0)
                 or res.get("posts_added", 0)
-            ):
-                await notify_log_chat(bot, msg)
+            )
+            if has_changes:
+                msg = (f"🔄 Синхронизация PG: "
+                       f"+{res.get('added', 0)} новых, "
+                       f"{res.get('updated', 0)} обновлено, "
+                       f"-{res.get('deleted', 0)} удалено")
+                logger.info(msg)
+                if bot:
+                    await notify_log_chat(bot, msg)
+            else:
+                logger.info("PG sync: изменений нет.")
             affected_package_ids = res.get("affected_package_ids") or []
             if affected_package_ids:
                 for pkg_id in affected_package_ids:
@@ -209,11 +238,8 @@ async def scheduled_pg_sync(bot=None):
                     db.refresh(package)
                     channel_posts = crud.get_channel_posts(db, pkg_id)
                     results = await update_package_posts_detailed(package, channel_posts)
-                    await _notify_auto_post_update(bot, package, results, "синхронизация PostgreSQL")
-                logger.info(
-                    "PG sync auto-updated posts for packages: "
-                    + ", ".join(str(pkg_id) for pkg_id in affected_package_ids)
-                )
+                    if has_changes:
+                        await _notify_auto_post_update(bot, package, results, "синхронизация PostgreSQL")
     except Exception as e:
         logger.error(f"Ошибка scheduled_pg_sync: {e}")
     finally:
@@ -263,8 +289,8 @@ def start_scheduler(bot):
     scheduler.add_job(
         scheduled_pg_sync,
         args=[bot],
-        trigger=IntervalTrigger(hours=6),
-        id="pg_sync_6h",
+        trigger=IntervalTrigger(minutes=5),
+        id="pg_sync_5m",
         replace_existing=True,
     )
     scheduler.add_job(
@@ -275,7 +301,7 @@ def start_scheduler(bot):
         replace_existing=True,
     )
     scheduler.start()
-    logger.info("✅ Планировщик запущен (каждый час + уведомления 04:00 МСК + PG синк каждые 6ч + автообновление постов каждые 6ч).")
+    logger.info("✅ Планировщик запущен (проверка каждый час + уведомления 04:00 МСК + PG синк каждые 5мин + автообновление постов каждые 6ч).")
 
 
 def stop_scheduler():

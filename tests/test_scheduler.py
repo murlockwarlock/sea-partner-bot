@@ -232,3 +232,113 @@ async def test_deactivation_goes_to_log_only(db, location, package):
         await tasks.check_and_update_partners(bot=bot)
 
     bot.send_message.assert_not_called()
+
+
+# ── Delayed removal for verified partners ─────────────────────
+
+def test_verified_partner_not_deactivated_within_grace_period(db, package):
+    """Проверенный партнёр НЕ деактивируется в период ожидания."""
+    crud.set_setting(db, "verified_months", "1")
+    crud.set_setting(db, "verified_removal_days", "10")
+    db.commit()
+
+    expired = create_partner_raw(
+        db, package.id, "@verified", date.today() - timedelta(days=3), is_active=True
+    )
+    expired.start_date = date.today() - timedelta(days=60)
+    db.commit()
+
+    from database.crud import is_long_term_partner, get_verified_months, get_setting
+    months = get_verified_months(db)
+    removal_days_str = get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
+
+    is_verified = is_long_term_partner(expired.start_date, months=months)
+    assert is_verified is True
+
+    days_overdue = (date.today() - expired.end_date).days
+    assert days_overdue < removal_days
+
+    expired_list = crud.get_expired_partners(db)
+    deactivated = []
+    for p in expired_list:
+        is_v = is_long_term_partner(p.start_date, months=months)
+        if is_v and removal_days > 0:
+            d = (date.today() - p.end_date).days
+            if d < removal_days:
+                continue
+        crud.deactivate_partner(db, p.id)
+        deactivated.append(p.id)
+    db.commit()
+
+    assert expired.id not in deactivated
+    assert crud.get_partner(db, expired.id).is_active is True
+
+
+def test_new_partner_deactivated_immediately(db, package):
+    """Непроверенный партнёр деактивируется сразу."""
+    crud.set_setting(db, "verified_months", "6")
+    crud.set_setting(db, "verified_removal_days", "10")
+    db.commit()
+
+    expired = create_partner_raw(
+        db, package.id, "@new_expired", date.today() - timedelta(days=1), is_active=True
+    )
+    expired.start_date = date.today() - timedelta(days=30)
+    db.commit()
+
+    from database.crud import is_long_term_partner, get_verified_months, get_setting
+    months = get_verified_months(db)
+    removal_days_str = get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
+
+    is_verified = is_long_term_partner(expired.start_date, months=months)
+    assert is_verified is False
+
+    expired_list = crud.get_expired_partners(db)
+    deactivated = []
+    for p in expired_list:
+        is_v = is_long_term_partner(p.start_date, months=months)
+        if is_v and removal_days > 0:
+            d = (date.today() - p.end_date).days
+            if d < removal_days:
+                continue
+        crud.deactivate_partner(db, p.id)
+        deactivated.append(p.id)
+    db.commit()
+
+    assert expired.id in deactivated
+    assert crud.get_partner(db, expired.id).is_active is False
+
+
+def test_verified_partner_deactivated_after_grace_period(db, package):
+    """Проверенный партнёр деактивируется после grace period."""
+    crud.set_setting(db, "verified_months", "1")
+    crud.set_setting(db, "verified_removal_days", "5")
+    db.commit()
+
+    expired = create_partner_raw(
+        db, package.id, "@old_verified", date.today() - timedelta(days=7), is_active=True
+    )
+    expired.start_date = date.today() - timedelta(days=60)
+    db.commit()
+
+    from database.crud import is_long_term_partner, get_verified_months, get_setting
+    months = get_verified_months(db)
+    removal_days_str = get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days_str) if removal_days_str and removal_days_str.isdigit() else 0
+
+    expired_list = crud.get_expired_partners(db)
+    deactivated = []
+    for p in expired_list:
+        is_v = is_long_term_partner(p.start_date, months=months)
+        if is_v and removal_days > 0:
+            d = (date.today() - p.end_date).days
+            if d < removal_days:
+                continue
+        crud.deactivate_partner(db, p.id)
+        deactivated.append(p.id)
+    db.commit()
+
+    assert expired.id in deactivated
+    assert crud.get_partner(db, expired.id).is_active is False
