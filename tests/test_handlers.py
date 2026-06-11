@@ -8,6 +8,7 @@ from bot.handlers.admin import (
     _active_location_partners,
     _location_partner_order_text,
     _location_partners_list_page,
+    _package_panel_kb,
 )
 from bot.handlers.menu import _chat_status
 from bot.handlers.partners import (
@@ -19,6 +20,12 @@ from bot.utils import (
     is_admin, is_super_admin,
 )
 from database import crud
+
+
+def test_package_panel_back_opens_location_packages():
+    keyboard = _package_panel_kb(package_id=59, location_id=7)
+
+    assert keyboard.inline_keyboard[-1][0].callback_data == "card_pkgs:7"
 
 
 # ── partner positions ─────────────────────────────────────────

@@ -124,7 +124,7 @@ def _attach_packages_kb(packages: list, target_location_id: int) -> InlineKeyboa
 
 
 def _package_panel_kb(package_id: int, location_id: int | None) -> InlineKeyboardMarkup:
-    loc_back = f"loc_open:{location_id}" if location_id else "location:list"
+    loc_back = f"card_pkgs:{location_id}" if location_id else "location:list"
     return InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="👥 Партнёры", callback_data=f"pkgact:partners:{package_id}")],
         [InlineKeyboardButton(text="📝 Авто-текст пакета", callback_data=f"pkgact:auto_text:{package_id}")],
@@ -755,6 +755,10 @@ async def card_partner_hide_find_by_id(message: Message, state: FSMContext):
         admin_id, admin_username = get_admin_info(message.from_user)
         crud.toggle_partner_hidden(db, partner.id, admin_id=admin_id, admin_username=admin_username)
         db.commit()
+        await message.answer(
+            f"✅ Партнёр <b>{partner.username}</b> скрыт.",
+            reply_markup=cancel_kb(back_cb),
+        )
         await notify_log_chat(
             message.bot,
             f"🙈 [{admin_username or admin_id}] скрыл партнера {partner.username}"
@@ -766,10 +770,6 @@ async def card_partner_hide_find_by_id(message: Message, state: FSMContext):
             channel_posts = crud.get_channel_posts(db, pkg.id)
             if channel_posts:
                 await update_package_posts(pkg, channel_posts)
-        await message.answer(
-            f"✅ Партнёр <b>{partner.username}</b> скрыт.",
-            reply_markup=cancel_kb(back_cb),
-        )
     finally:
         db.close()
 
