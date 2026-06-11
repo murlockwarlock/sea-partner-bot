@@ -674,6 +674,7 @@ def test_create_partner_preserves_first_seen_date(db, package):
     p2 = crud.create_partner(db, pkg2.id, "@user", 111, date(2025, 6, 1), date(2026, 6, 1))
     db.commit()
     assert p2.first_seen_date == date(2025, 1, 1)
+    assert p2.start_date == date(2025, 1, 1)
 
 
 # ── is_hidden ────────────────────────────────────────────────
@@ -763,6 +764,38 @@ def test_create_partner_manual_username_false_for_at_username(db, package):
     p = crud.create_partner(db, package.id, "@real_user", 111, date(2025, 1, 1), date(2026, 1, 1))
     db.commit()
     assert p.manual_username is False
+
+
+def test_update_partner_username_marks_manual(db, package):
+    p = crud.create_partner(
+        db, package.id, "123456", 123456,
+        date(2025, 1, 1), date(2026, 1, 1),
+    )
+    crud.update_partner_username(db, p.id, "@manual_name")
+    db.commit()
+
+    assert p.username == "@manual_name"
+    assert p.manual_username is True
+
+
+def test_update_partner_username_updates_all_packages(db, package):
+    p1 = crud.create_partner(
+        db, package.id, "123456", 123456,
+        date(2025, 1, 1), date(2026, 1, 1),
+    )
+    pkg2 = crud.create_package(db, name="Пакет 2")
+    p2 = crud.create_partner(
+        db, pkg2.id, "123456", 123456,
+        date(2025, 2, 1), date(2026, 2, 1),
+    )
+
+    crud.update_partner_username(db, p1.id, "@manual_name")
+    db.commit()
+
+    assert p1.username == "@manual_name"
+    assert p2.username == "@manual_name"
+    assert p1.manual_username is True
+    assert p2.manual_username is True
 
 
 # ── auto_text ────────────────────────────────────────────────

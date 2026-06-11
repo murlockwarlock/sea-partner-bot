@@ -101,3 +101,46 @@ def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monk
     assert restored.is_source_present is True
     assert restored.is_active is True
     assert restored.position == 17
+
+
+def test_pg_sync_replaces_manual_username_when_real_username_appears(db, monkeypatch):
+    pg_engine = create_engine("sqlite:///:memory:")
+    postgres_sync.BasePG.metadata.create_all(pg_engine)
+    PgSession = sessionmaker(bind=pg_engine)
+    pg = PgSession()
+    pg.add(postgres_sync.OldPackage(id=8, name="PRO"))
+    pg.add(postgres_sync.OldPartner(
+        user_id=123456789,
+        chat_id=-1001,
+        package_id=8,
+        username="real_username",
+        full_name="Real User",
+        activated_at=datetime(2025, 1, 1),
+        expires_at=datetime.now() + timedelta(days=30),
+    ))
+    pg.commit()
+    pg.close()
+    monkeypatch.setattr(postgres_sync, "SessionLocal_PG", PgSession)
+
+    package = Package(name="PRO", source_pg_id=8)
+    db.add(package)
+    db.flush()
+    partner = Partner(
+        package_id=package.id,
+        username="@manual_name",
+        telegram_id=123456789,
+        start_date=date(2025, 1, 1),
+        first_seen_date=date(2025, 1, 1),
+        end_date=date.today() + timedelta(days=10),
+        is_active=True,
+        manual_username=True,
+        added_by_admin_id=1,
+    )
+    db.add(partner)
+    db.commit()
+
+    result = postgres_sync.sync_partners_from_pg(db)
+
+    assert result["error"] is None
+    assert partner.username == "@real_username"
+    assert partner.manual_username is False

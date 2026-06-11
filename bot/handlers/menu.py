@@ -18,6 +18,7 @@ from bot.utils import admin_only, admin_only_cb
 from config import LOG_CHAT_ID
 from database.models import SessionLocal
 from database import crud
+from userbot.editor import update_package_posts
 
 router = Router()
 LOG_CHAT_RE = re.compile(r"^(?:-?\d+|@[A-Za-z][A-Za-z0-9_]{3,})$")
@@ -443,7 +444,17 @@ async def verified_months_save(message: Message, state: FSMContext):
         return
     months = int(text)
     crud.set_setting(db, "verified_months", str(months))
+    changed = crud.reconcile_partner_groups(db)
+    affected_package_ids = {partner.package_id for partner in changed}
     db.commit()
+    for package_id in affected_package_ids:
+        package = crud.get_package(db, package_id)
+        if not package:
+            continue
+        db.refresh(package)
+        posts = crud.get_channel_posts(db, package_id)
+        if posts:
+            await update_package_posts(package, posts)
     db.close()
     await state.clear()
     db2 = SessionLocal()

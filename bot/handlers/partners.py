@@ -428,7 +428,7 @@ async def _save_partner(message: Message, state: FSMContext, user):
         await state.clear()
         await message.answer(
             f"✅ Партнёр <b>{data['username']}</b> добавлен!\n"
-            f"Начало: {start.strftime('%m.%Y')} | Окончание: {end.strftime('%m.%Y')}",
+            f"Начало: {partner.start_date.strftime('%m.%Y')} | Окончание: {end.strftime('%m.%Y')}",
             reply_markup=partners_menu_kb()
         )
         if channel_posts:
@@ -467,6 +467,10 @@ def _appearance_menu(partner, root_back_cb: str) -> InlineKeyboardMarkup:
             callback_data="app:set_text",
         )],
         [InlineKeyboardButton(
+            text="✏️ Задать username вручную",
+            callback_data="app:set_username",
+        )],
+        [InlineKeyboardButton(
             text="🗑 Убрать текст", callback_data="app:clear_text",
         )],
         [InlineKeyboardButton(
@@ -493,7 +497,8 @@ async def _show_appearance_menu(message: Message, state: FSMContext):
             f"👤 {partner.username}\n"
             f"💎 Premium emoji: {'задан' if partner.premium_emoji else 'нет'}\n"
             f"🔠 Жирное имя: {'да' if partner.is_bold else 'нет'}\n"
-            f"📝 Текст: {text_value}",
+            f"📝 Текст: {text_value}\n"
+            f"✏️ Username вручную: {'да' if partner.manual_username else 'нет'}",
             reply_markup=_appearance_menu(
                 partner, data.get("appearance_root_cb", "menu:partners")
             ),
@@ -708,6 +713,54 @@ async def partner_appearance_text_start(callback: CallbackQuery, state: FSMConte
         reply_markup=cancel_kb("back:app:menu"),
     )
     await callback.answer()
+
+
+@router.callback_query(PartnerAppearance.menu, F.data == "app:set_username")
+async def partner_username_start(callback: CallbackQuery, state: FSMContext):
+    await state.set_state(PartnerAppearance.enter_username)
+    await callback.message.edit_text(
+        "✏️ Отправьте username партнёра в формате <code>@username</code>.\n\n"
+        "Когда в PostgreSQL появится реальный username, он заменит введённый вручную.",
+        reply_markup=cancel_kb("back:app:menu"),
+    )
+    await callback.answer()
+
+
+@router.message(PartnerAppearance.enter_username)
+async def partner_username_save(message: Message, state: FSMContext):
+    value = (message.text or "").strip()
+    if not re.fullmatch(r"@[A-Za-z0-9_]{5,32}", value):
+        await message.answer(
+            "❌ Нужен username в формате <code>@username</code>:",
+            reply_markup=cancel_kb("back:app:menu"),
+        )
+        return
+    data = await state.get_data()
+    admin_id, admin_username = get_admin_info(message.from_user)
+    db = SessionLocal()
+    try:
+        partner = crud.update_partner_username(
+            db, data["partner_id"], value,
+            admin_id=admin_id, admin_username=admin_username,
+        )
+        if not partner:
+            await message.answer("❌ Партнёр не найден.", reply_markup=partners_menu_kb())
+            return
+        db.commit()
+        package_ids = {partner.package_id}
+        if partner.telegram_id:
+            package_ids = {
+                row[0] for row in db.query(crud.Partner.package_id)
+                .filter(crud.Partner.telegram_id == partner.telegram_id)
+                .distinct()
+                .all()
+            }
+        for package_id in package_ids:
+            await _update_appearance_posts(db, package_id)
+    finally:
+        db.close()
+    response = await message.answer("✅ Username сохранён, пост обновлён.")
+    await _show_appearance_menu(response, state)
 
 
 @router.message(PartnerAppearance.enter_text)

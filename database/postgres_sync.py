@@ -169,6 +169,28 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if op.full_name:
                     prev.full_name = op.full_name
 
+        # Единая дата начала сотрудничества сохраняется за Telegram ID
+        # независимо от пакета. Уже известная локальная дата приоритетнее PG.
+        first_seen_by_uid: dict[int, date] = {}
+        locally_known_uids: set[int] = set()
+        for partner in sqlite_partners:
+            if not partner.telegram_id:
+                continue
+            known = partner.first_seen_date or partner.start_date
+            if not known:
+                continue
+            current = first_seen_by_uid.get(partner.telegram_id)
+            if current is None or known < current:
+                first_seen_by_uid[partner.telegram_id] = known
+            locally_known_uids.add(partner.telegram_id)
+        for (pg_uid, _pg_pkg_id), op in best_pg.items():
+            if pg_uid in locally_known_uids or not op.activated_at:
+                continue
+            started = op.activated_at.date()
+            current = first_seen_by_uid.get(pg_uid)
+            if current is None or started < current:
+                first_seen_by_uid[pg_uid] = started
+
         # Индекс существующих партнёров SQLite для быстрого поиска при обновлении
         # key: (package_id, telegram_id) -> Partner
         existing_by_tid: dict = {}
@@ -190,7 +212,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
             new_pkg_id = pkgs_map[pg_pkg_id]
             pg_partner_pairs.add((new_pkg_id, pg_uid))
 
-            start = op.activated_at.date() if op.activated_at else None
+            start = first_seen_by_uid.get(pg_uid)
+            if start is None and op.activated_at:
+                start = op.activated_at.date()
             end = op.expires_at.date() if op.expires_at else None
             if not start or not end:
                 continue
@@ -236,8 +260,8 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if existing.is_active != expected_active:
                     existing.is_active = expected_active
                     changed = True
-                if not existing.first_seen_date:
-                    existing.first_seen_date = existing.start_date
+                if existing.first_seen_date != start and not existing.manual_start_date:
+                    existing.first_seen_date = start
                     changed = True
                 if changed:
                     updated_count += 1

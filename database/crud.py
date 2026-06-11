@@ -608,20 +608,41 @@ def find_partner_global(db: Session, telegram_id: Optional[int] = None,
     return None
 
 
+def get_partner_first_seen_date(db: Session, telegram_id: Optional[int] = None,
+                                username: Optional[str] = None) -> Optional[date]:
+    """Каноническая дата начала сотрудничества партнёра во всех пакетах."""
+    q = db.query(Partner)
+    if telegram_id:
+        q = q.filter(Partner.telegram_id == telegram_id)
+    elif username:
+        uname = username.lower().lstrip("@")
+        q = q.filter(or_(
+            Partner.username.ilike(f"@{uname}"),
+            Partner.username.ilike(uname),
+        ))
+    else:
+        return None
+    dates = [
+        partner.first_seen_date or partner.start_date
+        for partner in q.all()
+        if partner.first_seen_date or partner.start_date
+    ]
+    return min(dates) if dates else None
+
+
 def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
+    first_seen = get_partner_first_seen_date(
+        db, telegram_id=telegram_id, username=username
+    ) or start_date
+    start_date = first_seen
     months = get_verified_months(db)
     long_term = is_long_term_partner(start_date, months=months)
     pos = _next_group_position(db, package_id, long_term)
     from datetime import date as dt_date
     is_active = end_date >= dt_date.today()
-
-    first_seen = start_date
-    existing = find_partner_global(db, telegram_id=telegram_id, username=username)
-    if existing and existing.first_seen_date:
-        first_seen = existing.first_seen_date
 
     is_manual_un = not (username.startswith("@") and not username.lstrip("@").isdigit())
 
@@ -718,6 +739,37 @@ def update_partner_appearance(db: Session, partner_id: int, *,
         entity_type="partner", entity_id=partner.id, entity_name=partner.username,
         action="update_appearance", old_value=old, new_value=new,
         package_id=partner.package_id)
+    return partner
+
+
+def update_partner_username(db: Session, partner_id: int, username: str,
+                            admin_id: Optional[int] = None,
+                            admin_username: Optional[str] = None) -> Optional[Partner]:
+    partner = get_partner(db, partner_id)
+    if not partner:
+        return None
+    username = username.strip()
+    if username and not username.startswith("@") and not username.isdigit():
+        username = f"@{username}"
+    partners = [partner]
+    if partner.telegram_id:
+        partners = (
+            db.query(Partner)
+            .filter(Partner.telegram_id == partner.telegram_id)
+            .all()
+        )
+    for item in partners:
+        old = {"username": item.username, "manual_username": item.manual_username}
+        item.username = username
+        item.manual_username = True
+        item.updated_at = datetime.utcnow()
+        log(
+            db, admin_id=admin_id, admin_username=admin_username,
+            entity_type="partner", entity_id=item.id, entity_name=item.username,
+            action="update", old_value=old,
+            new_value={"username": username, "manual_username": True},
+            package_id=item.package_id,
+        )
     return partner
 
 

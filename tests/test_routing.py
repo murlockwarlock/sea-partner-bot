@@ -353,6 +353,29 @@ class TestMessageHandlerStateBindings:
             )
         )
 
+    def test_message_handler_states_are_unique(self):
+        """Один FSM-state не должен обрабатываться в двух разных роутерах."""
+        handlers = [
+            h for h in _get_all_handlers()
+            if h["type"] == "message" and h["state_filter"]
+            and h["state_filter"] != "Command"
+        ]
+        by_state = defaultdict(list)
+        for handler in handlers:
+            by_state[handler["state_filter"]].append(handler)
+        duplicates = {
+            state: items for state, items in by_state.items()
+            if len(items) > 1
+        }
+        assert not duplicates, "\n".join(
+            f"{state}: "
+            + ", ".join(
+                f"{os.path.basename(item['file'])}:{item['line']} {item['name']}"
+                for item in items
+            )
+            for state, items in duplicates.items()
+        )
+
 
 class TestRouterRegistrationOrder:
     """Проверяем порядок регистрации роутеров в main.py."""

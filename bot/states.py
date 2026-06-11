@@ -25,6 +25,7 @@ class PartnerAppearance(StatesGroup):
     menu = State()
     enter_emoji = State()
     enter_text = State()
+    enter_username = State()
 
 
 class BotSettings(StatesGroup):
@@ -141,6 +142,7 @@ class SetPackageAdmin(StatesGroup):
     choose_location = State()
     choose_package = State()
     enter_admin_id = State()
+    enter_location_admin_id = State()
 
 class MovePackage(StatesGroup):
     choose_location_from = State()
@@ -155,4 +157,5 @@ class EditPackageAutoText(StatesGroup):
 class ToggleHiddenPartner(StatesGroup):
     choose_location = State()
     choose_partner = State()
+    hide_partner = State()
     search_hidden = State()

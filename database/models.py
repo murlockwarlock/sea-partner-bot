@@ -334,6 +334,10 @@ def init_db():
                 conn.exec_driver_sql(
                     "ALTER TABLE partners ADD COLUMN first_seen_date DATE"
                 )
+            conn.exec_driver_sql(
+                "UPDATE partners SET first_seen_date = start_date "
+                "WHERE first_seen_date IS NULL"
+            )
             if "is_hidden" not in partner_columns:
                 conn.exec_driver_sql(
                     "ALTER TABLE partners ADD COLUMN is_hidden BOOLEAN DEFAULT 0"
