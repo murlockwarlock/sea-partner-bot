@@ -2468,7 +2468,7 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
                 f"Пакет: {format_package_ref(pkg)}\n"
                 f"Текущий авто-текст: {current}\n\n"
                 "Отправьте текст, который будет автоматически добавлен к каждой строке партнёра.\n"
-                "Поддерживается HTML и <tg-emoji>.\n\n"
+                "Поддерживается HTML и <code>&lt;tg-emoji&gt;</code>.\n\n"
                 "Отправьте <code>-</code> чтобы удалить авто-текст.",
                 reply_markup=cancel_kb(f"pkg_panel:{pkg_id}")
             )
