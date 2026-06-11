@@ -1565,7 +1565,10 @@ async def package_panel(callback: CallbackQuery, state: FSMContext):
             cur_loc_obj = crud.get_location(db, cur_loc)
             if cur_loc_obj:
                 loc_label = f"{cur_loc_obj.emoji} {cur_loc_obj.name}".strip()
-        auto_text_display = (pkg.auto_text or "").strip() or "нет"
+        auto_text_raw = (pkg.auto_text or "").strip()
+        auto_text_display = auto_text_raw or "нет"
+        if auto_text_raw:
+            auto_text_display = re.sub(r"<[^>]+>", "", auto_text_raw).strip() or auto_text_raw[:50]
         pg_id_display = f"PG ID {pkg.source_pg_id}" if pkg.source_pg_id else "локальный"
         await callback.message.edit_text(
             f"📦 <b>{pkg.emoji} {pkg.name}</b> ({pg_id_display})\n\n"
@@ -2454,7 +2457,10 @@ async def package_panel_action(callback: CallbackQuery, state: FSMContext):
             return
 
         if action == "auto_text":
-            current = (pkg.auto_text or "").strip() or "не задан"
+            current_raw = (pkg.auto_text or "").strip()
+            current = current_raw or "не задан"
+            if current_raw:
+                current = re.sub(r"<[^>]+>", "", current_raw).strip() or current_raw[:50]
             await state.update_data(auto_text_pkg_id=pkg_id)
             await state.set_state(EditPackageAutoText.enter_text)
             await callback.message.edit_text(
@@ -2511,6 +2517,8 @@ async def package_auto_text_save(message: Message, state: FSMContext):
         loc_ids = crud.get_package_location_ids(db, pkg_id)
         cur_loc = loc_ids[0] if loc_ids else 0
         display = text or "удалён"
+        if text:
+            display = re.sub(r"<[^>]+>", "", text).strip() or text[:50]
         await state.clear()
         await message.answer(
             f"✅ Авто-текст пакета обновлён: {display}",
