@@ -711,8 +711,10 @@ async def card_partner_hide_find_by_id(message: Message, state: FSMContext):
     loc_id = data.get("hide_loc_id", 0)
     back_cb = f"card_partners:{loc_id}"
     try:
-        rows = _flat_location_partner_rows(db, loc_id)
-        candidates = [partner for partner, _pkg in rows]
+        packages = crud.get_packages_no_location(db) if loc_id == 0 else crud.get_packages(db, loc_id)
+        candidates = []
+        for pkg in packages:
+            candidates.extend(crud.get_partners(db, pkg.id, include_hidden=True))
         matches = _find_partners(candidates, text)
         if not matches:
             await message.answer(
