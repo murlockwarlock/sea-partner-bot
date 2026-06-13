@@ -1,6 +1,8 @@
 """Утилиты: проверка прав администратора + парсинг ссылок."""
 
+import asyncio
 import html
+import logging
 import re
 from typing import Optional
 
@@ -91,16 +93,34 @@ def _get_configured_chat(setting_key: str, fallback=None):
     return target or None
 
 
+async def send_with_retries(bot: Bot, chat_id, text: str, retries: int = 5,
+                            base_delay: float = 1.0, parse_mode: str = "HTML",
+                            **kwargs) -> bool:
+    """Отправляет сообщение с ретраями и экспоненциальным бэкоффом."""
+    for attempt in range(retries):
+        try:
+            await bot.send_message(chat_id=chat_id, text=text,
+                                   parse_mode=parse_mode, **kwargs)
+            return True
+        except Exception as e:
+            logger = logging.getLogger(__name__)
+            if attempt == retries - 1:
+                logger.error(f"Failed to send message to {chat_id} after {retries} retries: {e}")
+                return False
+            delay = base_delay * (2 ** attempt)
+            logger.warning(
+                f"Failed to send message to {chat_id} (attempt {attempt + 1}/{retries}): {e}. "
+                f"Retrying in {delay}s..."
+            )
+            await asyncio.sleep(delay)
+
+
 async def _send_configured_chat(bot: Bot, message: str, setting_key: str,
                                 fallback=None, label: str = "configured chat"):
     target = _get_configured_chat(setting_key, fallback)
 
     if target:
-        try:
-            await bot.send_message(chat_id=target, text=message)
-        except Exception as e:
-            import logging
-            logging.getLogger(__name__).error(f"Failed to send {label} message to {target}: {e}")
+        await send_with_retries(bot, target, message, retries=5, base_delay=1.0)
 
 
 async def notify_log_chat(bot: Bot, message: str):

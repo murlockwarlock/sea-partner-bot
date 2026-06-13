@@ -28,14 +28,16 @@ async def _send_to_package_admins(bot, db, package, msg: str, parse_mode: str = 
     """Шлёт уведомление об истечении получателям привязанного пакета."""
     if not bot or not package:
         return
+    from bot.utils import send_with_retries
     admin_ids = crud.get_package_notification_admin_ids(db, package.id)
     if not admin_ids:
         return
     for admin_id in admin_ids:
-        try:
-            await bot.send_message(chat_id=admin_id, text=msg, parse_mode=parse_mode)
-        except Exception as e:
-            logger.error(f"{err_prefix} {admin_id}: {e}")
+        ok = await send_with_retries(
+            bot, admin_id, msg, retries=5, base_delay=1.0, parse_mode=parse_mode
+        )
+        if not ok:
+            logger.error(f"{err_prefix} {admin_id}")
 
 
 async def _notify_auto_post_update(bot, package, results, reason: str):
@@ -163,6 +165,7 @@ async def notify_expiring_today(bot=None):
             pkg_map.setdefault(p.package_id, []).append(p)
 
         # Одно сообщение для глобального чата уведомлений
+        from bot.utils import send_with_retries
         global_lines = [f"⚠️ <b>Сегодня истекает {len(partners)} партнёров в {len(pkg_map)} пакетах:</b>"]
         for pkg_id, pkg_partners in pkg_map.items():
             pkg = crud.get_package(db, pkg_id)
@@ -185,10 +188,11 @@ async def notify_expiring_today(bot=None):
                 if admin_id in sent_admins:
                     continue
                 sent_admins.add(admin_id)
-                try:
-                    await bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")
-                except Exception as e:
-                    logger.error(f"Не удалось отправить уведомление {admin_id}: {e}")
+                ok = await send_with_retries(
+                    bot, admin_id, msg, retries=5, base_delay=1.0, parse_mode="HTML"
+                )
+                if not ok:
+                    logger.error(f"Не удалось отправить уведомление {admin_id}")
 
         logger.info(f"⏰ Уведомления об истекающих партнёрах отправлены ({len(pkg_map)} пакетов, {len(partners)} партнёров).")
 

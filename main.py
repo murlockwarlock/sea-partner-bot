@@ -51,7 +51,7 @@ async def main():
     logger.info(f"✅ БД инициализирована ({INSTANCE_NAME}).")
 
     if PROXY_URL:
-        session = AiohttpSession(proxy=PROXY_URL)
+        session = AiohttpSession(proxy=PROXY_URL, timeout=120)
         bot = Bot(
             token=BOT_TOKEN,
             session=session,
@@ -62,8 +62,10 @@ async def main():
         )
         logger.info(f"Используется прокси для Bot API: {PROXY_URL}")
     else:
+        session = AiohttpSession(timeout=120)
         bot = Bot(
             token=BOT_TOKEN,
+            session=session,
             default=DefaultBotProperties(
                 parse_mode=ParseMode.HTML,
                 link_preview_is_disabled=True,
