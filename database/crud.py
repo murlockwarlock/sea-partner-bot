@@ -479,6 +479,21 @@ def is_long_term_partner(start_date: date, today: Optional[date] = None,
     return partnership_maturity_date(start_date, months) <= (today or date.today())
 
 
+def is_partner_active_for_dates(db: Session, start_date: date, end_date: date,
+                                today: Optional[date] = None) -> bool:
+    today = today or date.today()
+    if end_date >= today:
+        return True
+
+    months = get_verified_months(db)
+    if not is_long_term_partner(start_date, today=today, months=months):
+        return False
+
+    removal_days = get_setting(db, "verified_removal_days")
+    removal_days = int(removal_days) if removal_days and removal_days.isdigit() else 0
+    return removal_days > 0 and (today - end_date).days < removal_days
+
+
 def _next_group_position(db: Session, package_id: int, is_long_term: bool,
                          exclude_partner_id: Optional[int] = None) -> int:
     location_ids = get_package_location_ids(db, package_id)
@@ -641,8 +656,7 @@ def create_partner(db: Session, package_id: int, username: str,
     months = get_verified_months(db)
     long_term = is_long_term_partner(start_date, months=months)
     pos = _next_group_position(db, package_id, long_term)
-    from datetime import date as dt_date
-    is_active = end_date >= dt_date.today()
+    is_active = is_partner_active_for_dates(db, start_date, end_date)
 
     is_manual_un = not (username.startswith("@") and not username.lstrip("@").isdigit())
 

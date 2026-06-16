@@ -163,6 +163,16 @@ def test_partner_custom_text_preserves_html_formatting():
     assert "<u>подчёркнутый</u>" in line
 
 
+def test_package_auto_text_is_inserted_before_username():
+    p = make_partner("@partner", 1, date(2025, 3, 1))
+    auto_text = '<tg-emoji emoji-id="999">⭐</tg-emoji>'
+
+    line = format_partner_line(p, package_auto_text=auto_text)
+
+    assert line.startswith(f"{auto_text} @partner")
+    assert line.endswith("03.2025")
+
+
 # ── build_post_text ───────────────────────────────────────────
 
 def test_build_post_text_basic():
@@ -544,7 +554,7 @@ def test_format_partner_line_with_auto_text():
     line = format_partner_line(p, package_auto_text="💎 VIP")
     assert "@user1" in line
     assert "💎 VIP" in line
-    assert line.endswith("💎 VIP")
+    assert line.startswith("💎 VIP @user1")
 
 
 def test_format_partner_line_auto_text_empty():

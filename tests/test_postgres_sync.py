@@ -4,7 +4,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 from database.models import Package, Partner
-from database import postgres_sync
+from database import crud, postgres_sync
 
 
 def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monkeypatch):
@@ -21,7 +21,7 @@ def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monk
             package_id=8,
             username="HappyHomeAsiaAgency",
             full_name="Happy Home Agency",
-            activated_at=datetime(2025, 12, 13),
+            activated_at=datetime.now() - timedelta(days=20),
             expires_at=datetime.now() + timedelta(days=30),
         ),
     ])
@@ -47,7 +47,7 @@ def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monk
         package_id=pro.id,
         username="@HappyHomeAsiaAgency",
         telegram_id=5919745176,
-        start_date=date(2025, 12, 13),
+        start_date=date.today() - timedelta(days=20),
         end_date=date.today() - timedelta(days=1),
         is_active=False,
         position=0,
@@ -88,7 +88,7 @@ def test_pg_sync_archives_stale_package_and_restores_position_on_return(db, monk
         package_id=7,
         username="HappyHomeAsiaAgency",
         full_name="Happy Home Agency",
-        activated_at=datetime(2026, 3, 25),
+        activated_at=datetime.now() - timedelta(days=20),
         expires_at=datetime.now() + timedelta(days=60),
     ))
     pg.commit()
@@ -144,3 +144,47 @@ def test_pg_sync_replaces_manual_username_when_real_username_appears(db, monkeyp
     assert result["error"] is None
     assert partner.username == "@real_username"
     assert partner.manual_username is False
+
+
+def test_pg_sync_keeps_verified_partner_active_within_removal_grace(db, monkeypatch):
+    crud.set_setting(db, "verified_months", "6")
+    crud.set_setting(db, "verified_removal_days", "30")
+
+    pg_engine = create_engine("sqlite:///:memory:")
+    postgres_sync.BasePG.metadata.create_all(pg_engine)
+    PgSession = sessionmaker(bind=pg_engine)
+    pg = PgSession()
+    pg.add(postgres_sync.OldPackage(id=11, name="THAI PRO"))
+    pg.add(postgres_sync.OldPartner(
+        user_id=777,
+        chat_id=-1001,
+        package_id=11,
+        username="stolga11",
+        full_name="Stolga",
+        activated_at=datetime.now() - timedelta(days=220),
+        expires_at=datetime.now() - timedelta(days=10),
+    ))
+    pg.commit()
+    pg.close()
+    monkeypatch.setattr(postgres_sync, "SessionLocal_PG", PgSession)
+
+    package = Package(name="THAI PRO", source_pg_id=11)
+    db.add(package)
+    db.flush()
+    partner = Partner(
+        package_id=package.id,
+        username="@stolga11",
+        telegram_id=777,
+        start_date=date.today() - timedelta(days=220),
+        first_seen_date=date.today() - timedelta(days=220),
+        end_date=date.today() - timedelta(days=10),
+        is_active=False,
+        added_by_admin_id=1,
+    )
+    db.add(partner)
+    db.commit()
+
+    result = postgres_sync.sync_partners_from_pg(db)
+
+    assert result["error"] is None
+    assert partner.is_active is True

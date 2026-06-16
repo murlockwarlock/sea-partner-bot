@@ -97,7 +97,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
     db_pg = SessionLocal_PG()
 
     from database.models import Package, Partner, Location
-    from database.crud import create_partner
+    from database.crud import create_partner, is_partner_active_for_dates
 
     try:
         old_packages = db_pg.query(OldPackage).all()
@@ -256,7 +256,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                 if existing.end_date != end:
                     existing.end_date = end
                     changed = True
-                expected_active = end >= date.today()
+                expected_active = is_partner_active_for_dates(db_sqlite, start, end)
                 if existing.is_active != expected_active:
                     existing.is_active = expected_active
                     changed = True

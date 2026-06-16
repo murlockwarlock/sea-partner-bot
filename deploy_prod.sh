@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PROD_HOST="${PROD_HOST:-194.67.202.237}"
+PROD_HOST="${PROD_HOST:-108.61.99.208}"
 PROD_USER="${PROD_USER:-root}"
 PROD_PATH="${PROD_PATH:-/root/sea-partner-bot}"
 PYTHON_BIN="${PYTHON_BIN:-$PROD_PATH/.venv/bin/python}"

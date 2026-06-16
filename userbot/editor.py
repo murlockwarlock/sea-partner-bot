@@ -91,6 +91,7 @@ def format_partner_line(partner: Partner, template: str | None = None,
     date_str = partner.start_date.strftime("%m.%Y")
     premium_emoji = (getattr(partner, "premium_emoji", None) or "").strip()
     custom_text = (getattr(partner, "custom_text", None) or "").strip()
+    package_auto_text = package_auto_text.strip()
     if getattr(partner, "is_bold", False) and username:
         username = f"<b>{username}</b>"
 
@@ -100,6 +101,8 @@ def format_partner_line(partner: Partner, template: str | None = None,
     result = template
     has_emoji_placeholder = "{emoji}" in result
     has_text_placeholder = "{text}" in result
+    if package_auto_text and username:
+        username = f"{package_auto_text} {username}"
     if premium_emoji and not has_emoji_placeholder:
         username = f"{premium_emoji} {username}"
     if custom_text and not has_text_placeholder:
@@ -123,12 +126,7 @@ def format_partner_line(partner: Partner, template: str | None = None,
 
     lines = [re.sub(r"\s+", " ", line).strip() for line in result.split("\n")]
     lines = [line for line in lines if line]
-    text = "\n".join(lines)
-    if package_auto_text:
-        auto = package_auto_text.strip()
-        if auto:
-            text = f"{text} {auto}"
-    return text
+    return "\n".join(lines)
 
 
 def _custom_emoji_for_pyrogram(text: str) -> str:
