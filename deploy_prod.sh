@@ -1,12 +1,25 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [ -f "deploy.env" ]; then
+  set -a
+  . ./deploy.env
+  set +a
+fi
+
 PROD_HOST="${PROD_HOST:-108.61.99.208}"
 PROD_USER="${PROD_USER:-root}"
 PROD_PATH="${PROD_PATH:-/root/sea-partner-bot}"
 PYTHON_BIN="${PYTHON_BIN:-$PROD_PATH/.venv/bin/python}"
 SERVICE_NAME="${SERVICE_NAME:-sea-partner-bot}"
 SERVICE_NAMES="${SERVICE_NAMES:-sea-partner-bot sea-partner-bot@thailand}"
+
+if [ -n "${PROD_PASSWORD:-}" ]; then
+  export SSHPASS="$PROD_PASSWORD"
+  export RSYNC_RSH="${RSYNC_RSH:-sshpass -e ssh -o StrictHostKeyChecking=no}"
+  SSH_CMD="${SSH_CMD:-sshpass -e ssh -o StrictHostKeyChecking=no}"
+fi
+
 SSH_CMD="${SSH_CMD:-ssh}"
 
 RUNTIME_FILES=(
