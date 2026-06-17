@@ -97,7 +97,9 @@ def sync_partners_from_pg(db_sqlite) -> dict:
     db_pg = SessionLocal_PG()
 
     from database.models import Package, Partner, Location
-    from database.crud import create_partner, is_partner_active_for_dates
+    from database.crud import (
+        create_partner, is_partner_active_for_dates, is_placeholder_username,
+    )
 
     try:
         old_packages = db_pg.query(OldPackage).all()
@@ -243,7 +245,7 @@ def sync_partners_from_pg(db_sqlite) -> dict:
                     changed = True
                 elif existing.username != expected_username and existing.manual_username:
                     pg_has_real = expected_username.startswith("@") and not expected_username.lstrip("@").isdigit()
-                    if pg_has_real:
+                    if pg_has_real and is_placeholder_username(existing.username, existing.telegram_id):
                         existing.username = expected_username
                         existing.manual_username = False
                         changed = True

@@ -645,20 +645,85 @@ def get_partner_first_seen_date(db: Session, telegram_id: Optional[int] = None,
     return min(dates) if dates else None
 
 
+def is_placeholder_username(username: Optional[str], telegram_id: Optional[int] = None) -> bool:
+    if not username:
+        return True
+    raw = username.strip().lstrip("@")
+    if not raw:
+        return True
+    return raw.isdigit() or (telegram_id is not None and raw == str(telegram_id))
+
+
+def get_partner_carryover(db: Session, telegram_id: Optional[int] = None,
+                          username: Optional[str] = None) -> dict:
+    """Данные партнёра, которые должны переживать перенос между пакетами."""
+    q = db.query(Partner)
+    if telegram_id:
+        q = q.filter(Partner.telegram_id == telegram_id)
+    elif username:
+        uname = username.lower().lstrip("@")
+        q = q.filter(or_(
+            Partner.username.ilike(f"@{uname}"),
+            Partner.username.ilike(uname),
+        ))
+    else:
+        return {}
+
+    partners = q.all()
+    if not partners:
+        return {}
+
+    dates = [
+        partner.first_seen_date or partner.start_date
+        for partner in partners
+        if partner.first_seen_date or partner.start_date
+    ]
+    result = {"first_seen_date": min(dates) if dates else None}
+
+    manual = [
+        partner for partner in partners
+        if partner.manual_username
+        and not is_placeholder_username(partner.username, partner.telegram_id)
+    ]
+    if manual:
+        chosen = sorted(manual, key=lambda p: (p.updated_at or p.created_at or datetime.min, p.id), reverse=True)[0]
+        result["username"] = chosen.username
+        result["manual_username"] = True
+
+    positioned = sorted(
+        partners,
+        key=lambda p: (
+            not bool(p.is_source_present),
+            p.updated_at or p.created_at or datetime.min,
+            p.id,
+        ),
+        reverse=True,
+    )
+    if positioned:
+        result["position"] = positioned[0].position
+
+    return result
+
+
 def create_partner(db: Session, package_id: int, username: str,
                    telegram_id: Optional[int], start_date: date, end_date: date,
                    display_name: Optional[str] = None, notes: str = "", admin_id: Optional[int] = None,
                    admin_username: Optional[str] = None) -> Partner:
-    first_seen = get_partner_first_seen_date(
-        db, telegram_id=telegram_id, username=username
-    ) or start_date
+    carryover = get_partner_carryover(db, telegram_id=telegram_id, username=username)
+    first_seen = carryover.get("first_seen_date") or start_date
     start_date = first_seen
     months = get_verified_months(db)
     long_term = is_long_term_partner(start_date, months=months)
-    pos = _next_group_position(db, package_id, long_term)
+    pos = carryover.get("position")
+    if pos is None:
+        pos = _next_group_position(db, package_id, long_term)
     is_active = is_partner_active_for_dates(db, start_date, end_date)
 
-    is_manual_un = not (username.startswith("@") and not username.lstrip("@").isdigit())
+    if carryover.get("manual_username") and carryover.get("username"):
+        username = carryover["username"]
+        is_manual_un = True
+    else:
+        is_manual_un = not (username.startswith("@") and not username.lstrip("@").isdigit())
 
     partner = Partner(
         package_id=package_id, username=username, display_name=display_name, telegram_id=telegram_id,
