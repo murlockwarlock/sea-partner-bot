@@ -270,3 +270,48 @@ class TestIsAdmin:
         monkeypatch.setattr(utils_mod, "SUPER_ADMIN_IDS", [])
         assert utils_mod.is_admin(admin_user.telegram_id, db) is True
         assert utils_mod.is_admin(999999, db) is False
+
+
+@pytest.mark.asyncio
+async def test_bg_update_move_posts(db, location, package, monkeypatch):
+    from bot.handlers.partners import _bg_update_move_posts
+    from database.models import ChannelPost
+    from unittest.mock import AsyncMock
+
+    cp = ChannelPost(
+        package_id=package.id,
+        location_id=location.id,
+        channel_id="-100123",
+        message_id=456,
+        has_media=False,
+    )
+    db.add(cp)
+    db.commit()
+
+    bot = AsyncMock()
+    mock_update = AsyncMock(return_value=(1, 0))
+
+    import bot.handlers.partners as partners_mod
+    monkeypatch.setattr(partners_mod, "SessionLocal", lambda: db)
+    monkeypatch.setattr(partners_mod, "update_package_posts", mock_update)
+
+    post_keys = [(package.id, cp.id)]
+
+    await _bg_update_move_posts(
+        bot=bot,
+        chat_id=111,
+        status_message_id=222,
+        post_keys=post_keys,
+        p_username="@test_user",
+        new_position_label=2,
+        location_id=location.id
+    )
+
+    mock_update.assert_called_once()
+    bot.edit_message_text.assert_called_once()
+    _, kwargs = bot.edit_message_text.call_args
+    assert kwargs["chat_id"] == 111
+    assert kwargs["message_id"] == 222
+    assert "Посты обновлены: <b>1</b>" in kwargs["text"]
+    assert "@test_user" in kwargs["text"]
+    assert "2" in kwargs["text"]

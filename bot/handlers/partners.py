@@ -1,6 +1,8 @@
 """Хендлеры управления партнёрами (с логированием и кнопками назад)."""
 
 import re
+import logging
+import asyncio
 from datetime import date, datetime
 
 from aiogram import Router, F
@@ -25,6 +27,7 @@ from database import crud
 from userbot.editor import update_package_posts
 
 router = Router()
+logger = logging.getLogger(__name__)
 
 DATE_RE = re.compile(r"^(?:(\d{2})\.)?(\d{2})\.(\d{4})$")
 CUSTOM_EMOJI_RE = re.compile(
@@ -143,6 +146,56 @@ def _move_partner_in_location(db, partner_id: int, location_id: int, new_positio
         package_id=partner.package_id
     )
     return partner
+
+
+async def _bg_update_move_posts(
+    bot,
+    chat_id: int,
+    status_message_id: int,
+    post_keys: list[tuple[int, int]],
+    p_username: str,
+    new_position_label: int,
+    location_id
+):
+    db = SessionLocal()
+    updated, failed = 0, 0
+    try:
+        for pkg_id, cp_id in post_keys:
+            pkg = crud.get_package(db, pkg_id)
+            cp = db.query(crud.ChannelPost).filter(crud.ChannelPost.id == cp_id).first()
+            if not pkg or not cp:
+                continue
+
+            ok, fail = await update_package_posts(pkg, [cp])
+            updated += ok
+            failed += fail
+            await asyncio.sleep(0.2)
+
+        update_status = f"\n\n🔄 Посты обновлены: <b>{updated}</b>"
+        if failed:
+            update_status += f", ошибок: <b>{failed}</b>"
+
+        await bot.edit_message_text(
+            chat_id=chat_id,
+            message_id=status_message_id,
+            text=f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position_label}</b>"
+                 f"{update_status}",
+            reply_markup=cancel_kb(f"loc_open:{location_id}" if location_id is not None else "menu:main")
+        )
+    except Exception as e:
+        logger.error(f"Error in background post update: {e}", exc_info=True)
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=status_message_id,
+                text=f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position_label}</b>\n\n"
+                     f"❌ Ошибка фонового обновления постов: {e}",
+                reply_markup=cancel_kb(f"loc_open:{location_id}" if location_id is not None else "menu:main")
+            )
+        except Exception as edit_err:
+            logger.error(f"Failed to edit status message with background task error: {edit_err}", exc_info=True)
+    finally:
+        db.close()
 
 
 def _position_index(text: str) -> int | None:
@@ -1319,27 +1372,34 @@ async def move_partner_save(message: Message, state: FSMContext):
         else:
             channel_posts = [(package, cp) for cp in crud.get_channel_posts(db, package.id)]
 
-        updated, failed = 0, 0
-        if channel_posts:
-            for pkg, cp in channel_posts:
-                ok, fail = await update_package_posts(pkg, [cp])
-                updated += ok
-                failed += fail
-
         await state.clear()
-        update_status = ""
         if channel_posts:
-            update_status = f"\n\n🔄 Посты обновлены: <b>{updated}</b>"
-            if failed:
-                update_status += f", ошибок: <b>{failed}</b>"
-        await message.answer(
-            f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position + 1}</b>"
-            f"{update_status}",
-            reply_markup=cancel_kb(f"loc_open:{data['location_id']}")
-        )
+            post_keys = [(pkg.id, cp.id) for pkg, cp in channel_posts]
+            status_msg = await message.answer(
+                f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position + 1}</b>.\n"
+                f"🔄 Запущено фоновое обновление постов (всего: {len(channel_posts)})...",
+                reply_markup=cancel_kb(f"loc_open:{data.get('location_id')}" if data.get('location_id') is not None else "menu:main")
+            )
+            import asyncio
+            asyncio.create_task(
+                _bg_update_move_posts(
+                    bot=message.bot,
+                    chat_id=message.chat.id,
+                    status_message_id=status_msg.message_id,
+                    post_keys=post_keys,
+                    p_username=p_username,
+                    new_position_label=new_position + 1,
+                    location_id=data.get('location_id')
+                )
+            )
+        else:
+            await message.answer(
+                f"✅ <b>{p_username}</b> перемещён на позицию <b>{new_position + 1}</b>",
+                reply_markup=cancel_kb(f"loc_open:{data.get('location_id')}" if data.get('location_id') is not None else "menu:main")
+            )
     except Exception as e:
         db.rollback()
-        await message.answer(f"❌ Ошибка: {e}", reply_markup=cancel_kb(f"loc_open:{data.get('location_id', 'menu:main')}"))
+        await message.answer(f"❌ Ошибка: {e}", reply_markup=cancel_kb(f"loc_open:{data.get('location_id')}" if data.get('location_id') is not None else "menu:main"))
     finally:
         db.close()
 
