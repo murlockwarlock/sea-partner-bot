@@ -20,7 +20,7 @@ from bot.states import (
     AddLocation, AddPackage, EditTemplate, BindPost, UnbindPost,
     DeleteLocation, DeletePackage, MovePackage, SetPackageAdmin,
     BindLocationPost, MovePartner, UpdateStartDate, PartnerAppearance,
-    EditPackageAutoText, ToggleHiddenPartner,
+    EditPackageAutoText, ToggleHiddenPartner, UnbindPackageFromLocation,
 )
 from bot.utils import (
     admin_only_cb, admin_only, get_admin_info, parse_post_link,
@@ -1303,8 +1303,36 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
         return
     try:
         pkg = crud.get_package(db, pkg_id)
+        loc = crud.get_location(db, loc_id)
         if not pkg:
             await callback.answer("Пакет не найден.", show_alert=True)
+            return
+        await state.set_state(UnbindPackageFromLocation.confirm)
+        loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
+        await callback.message.edit_text(
+            f"⚠️ <b>Отвязать пакет {pkg.emoji or ''} {pkg.name} от поста {loc_name}?</b>\n\n"
+            "Бот перестанет обновлять посты этого пакета в данном канале.",
+            reply_markup=confirm_kb(f"loc_unbind_pkg_do:{loc_id}:{pkg_id}", f"loc_unbind_pkg_cancel:{loc_id}")
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(UnbindPackageFromLocation.confirm, F.data.startswith("loc_unbind_pkg_do:"))
+async def location_unbind_package_do(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    pkg_id = int(parts[2])
+    db = SessionLocal()
+    if not await admin_only_cb(callback, db):
+        db.close()
+        return
+    try:
+        pkg = crud.get_package(db, pkg_id)
+        if not pkg:
+            await callback.answer("Пакет не найден.", show_alert=True)
+            await state.clear()
             return
         admin_username = f"@{callback.from_user.username}" if callback.from_user.username else None
         crud.detach_package_from_location(
@@ -1312,6 +1340,7 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
             admin_id=callback.from_user.id, admin_username=admin_username,
         )
         db.commit()
+        await state.clear()
         packages = crud.get_packages(db, loc_id)
         loc = crud.get_location(db, loc_id)
         loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
@@ -1323,6 +1352,28 @@ async def location_unbind_package(callback: CallbackQuery, state: FSMContext):
         )
         await callback.message.edit_text(
             f"✅ Пакет <b>{pkg.name}</b> отвязан от поста.",
+            reply_markup=_location_packages_panel_kb(loc_id, packages)
+        )
+    finally:
+        db.close()
+    await callback.answer()
+
+
+@router.callback_query(UnbindPackageFromLocation.confirm, F.data.startswith("loc_unbind_pkg_cancel:"))
+async def location_unbind_package_cancel(callback: CallbackQuery, state: FSMContext):
+    parts = callback.data.split(":")
+    loc_id = int(parts[1])
+    await state.clear()
+    db = SessionLocal()
+    try:
+        loc = crud.get_location(db, loc_id)
+        if not loc:
+            await callback.answer("Пост не найден.", show_alert=True)
+            return
+        packages = crud.get_packages(db, loc_id)
+        await callback.message.edit_text(
+            f"📍 <b>{loc.emoji} {loc.name}</b> — Пакеты\n\n"
+            + ("\n".join(f"• {pkg.emoji} {pkg.name} (ID {pkg.source_pg_id or pkg.id})" for pkg in packages) if packages else "Пока нет пакетов."),
             reply_markup=_location_packages_panel_kb(loc_id, packages)
         )
     finally:

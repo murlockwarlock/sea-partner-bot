@@ -231,6 +231,13 @@ class TestDestructiveOperationSafety:
             "не защищён FSM-состоянием!"
         )
 
+    def test_unbind_package_protected(self):
+        """Отвязка пакета от поста должна быть защищена состоянием."""
+        assert self._check_handler_has_state("loc_unbind_pkg_do:"), (
+            "Хендлер отвязки пакета от поста (loc_unbind_pkg_do:) "
+            "не защищён FSM-состоянием!"
+        )
+
 
 class TestDataKeysSafety:
     """

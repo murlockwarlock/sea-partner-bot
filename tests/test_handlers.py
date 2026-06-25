@@ -315,3 +315,83 @@ async def test_bg_update_move_posts(db, location, package, monkeypatch):
     assert "Посты обновлены: <b>1</b>" in kwargs["text"]
     assert "@test_user" in kwargs["text"]
     assert "2" in kwargs["text"]
+
+
+@pytest.mark.asyncio
+async def test_location_unbind_package_shows_confirmation(db, location, package, monkeypatch):
+    from bot.handlers.admin import location_unbind_package
+    from unittest.mock import AsyncMock
+    import bot.handlers.admin as admin_mod
+
+    monkeypatch.setattr(admin_mod, "admin_only_cb", AsyncMock(return_value=True))
+    monkeypatch.setattr(admin_mod, "SessionLocal", lambda: db)
+
+    callback = AsyncMock()
+    callback.data = f"loc_unbind_pkg:{location.id}:{package.id}"
+    callback.from_user.id = 111222333
+    callback.from_user.username = "test_admin"
+    state = AsyncMock()
+
+    await location_unbind_package(callback, state)
+
+    state.set_state.assert_called_once()
+    callback.message.edit_text.assert_called_once()
+    args, kwargs = callback.message.edit_text.call_args
+    text = args[0] if args else kwargs.get("text", "")
+    assert "Отвязать пакет" in text
+    assert package.name in text
+
+
+@pytest.mark.asyncio
+async def test_location_unbind_package_do(db, location, package, monkeypatch):
+    from bot.handlers.admin import location_unbind_package_do
+    from database.models import PackageLocation
+    from unittest.mock import AsyncMock
+    import bot.handlers.admin as admin_mod
+
+    # Add link to DB if not present
+    link = db.query(PackageLocation).filter_by(package_id=package.id, location_id=location.id).first()
+    if not link:
+        link = PackageLocation(package_id=package.id, location_id=location.id, position=0)
+        db.add(link)
+        db.commit()
+
+    monkeypatch.setattr(admin_mod, "admin_only_cb", AsyncMock(return_value=True))
+    monkeypatch.setattr(admin_mod, "SessionLocal", lambda: db)
+    monkeypatch.setattr(admin_mod, "notify_log_chat", AsyncMock())
+
+    callback = AsyncMock()
+    callback.data = f"loc_unbind_pkg_do:{location.id}:{package.id}"
+    callback.from_user.id = 111222333
+    callback.from_user.username = "test_admin"
+    state = AsyncMock()
+
+    await location_unbind_package_do(callback, state)
+
+    state.clear.assert_called_once()
+    callback.message.edit_text.assert_called_once()
+    remaining = db.query(PackageLocation).filter_by(package_id=package.id, location_id=location.id).all()
+    assert len(remaining) == 0
+
+
+@pytest.mark.asyncio
+async def test_location_unbind_package_cancel(db, location, monkeypatch):
+    from bot.handlers.admin import location_unbind_package_cancel
+    from unittest.mock import AsyncMock
+    import bot.handlers.admin as admin_mod
+
+    monkeypatch.setattr(admin_mod, "SessionLocal", lambda: db)
+
+    callback = AsyncMock()
+    callback.data = f"loc_unbind_pkg_cancel:{location.id}"
+    callback.from_user.id = 111222333
+    callback.from_user.username = "test_admin"
+    state = AsyncMock()
+
+    await location_unbind_package_cancel(callback, state)
+
+    state.clear.assert_called_once()
+    callback.message.edit_text.assert_called_once()
+    args, kwargs = callback.message.edit_text.call_args
+    text = args[0] if args else kwargs.get("text", "")
+    assert location.name in text

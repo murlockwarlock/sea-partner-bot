@@ -159,3 +159,7 @@ class ToggleHiddenPartner(StatesGroup):
     choose_partner = State()
     hide_partner = State()
     search_hidden = State()
+
+
+class UnbindPackageFromLocation(StatesGroup):
+    confirm = State()
