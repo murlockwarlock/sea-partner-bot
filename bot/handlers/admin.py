@@ -1,5 +1,6 @@
 """Хендлеры: посты, пакеты. С предпросмотром, логированием, кнопками назад."""
 
+import asyncio
 import html
 import logging
 import re
@@ -2104,6 +2105,13 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
     db = SessionLocal()
     callback_answered = False
     try:
+        # Подтверждаем callback до любых сетевых действий. В частности,
+        # notify_log_chat может ретраить недоступный лог-чат до 15 секунд.
+        # Telegram аннулирует callback раньше, и пользователь видел бы
+        # "query is too old" вместо результата редактирования.
+        await callback.answer()
+        callback_answered = True
+
         part_label = {
             "header": "шапку",
             "middle": "текст перед новыми партнёрами",
@@ -2122,10 +2130,10 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                 loc.footer_text = new_text
             db.commit()
             loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
-            await notify_log_chat(
+            asyncio.create_task(notify_log_chat(
                 callback.bot,
                 f"📝 [{admin_username or admin_id}] обновил {part_label} поста {loc_name}"
-            )
+            ))
             await state.set_state(EditTemplate.choose_part)
             await state.update_data(new_text=None, part=None)
             await callback.message.edit_text(
@@ -2138,8 +2146,6 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
                     [InlineKeyboardButton(text="⬅️ Назад", callback_data=f"loc_open:{loc_id}")],
                 ])
             )
-            await callback.answer()
-            callback_answered = True
 
             seen_posts = set()
             for pkg in crud.get_packages(db, loc_id):
@@ -2159,11 +2165,11 @@ async def pkg_edit_template_apply(callback: CallbackQuery, state: FSMContext):
             db.commit()
             db.refresh(pkg)
             location = crud.get_location(db, loc_id) if loc_id else None
-            await notify_log_chat(
+            asyncio.create_task(notify_log_chat(
                 callback.bot,
                 f"📝 [{admin_username or admin_id}] обновил {part_label} пакета "
                 f"{format_package_ref(pkg, location)}"
-            )
+            ))
             await state.set_state(EditTemplate.choose_part)
             await state.update_data(new_text=None, part=None)
             await callback.message.edit_text(
