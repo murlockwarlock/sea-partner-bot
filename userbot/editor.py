@@ -390,9 +390,15 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
     """
     db = SessionLocal()
     try:
+        # Один Telegram-пост имеет по одной ChannelPost-записи на каждый
+        # пакет. Для рендера это всё равно одно сообщение, не несколько
+        # продолжений списка.
+        unique_posts = {
+            (cp.channel_id, cp.message_id): cp for cp in channel_posts
+        }
         linked_ids: dict[tuple[str, int], tuple[int, ...]] = {}
         groups: dict[tuple[tuple[int, ...], int | None], list[ChannelPost]] = {}
-        for cp in channel_posts:
+        for cp in unique_posts.values():
             post_key = (cp.channel_id, cp.message_id)
             package_ids = linked_ids.get(post_key)
             if package_ids is None:

@@ -1,13 +1,13 @@
 """Тесты форматирования постов (userbot/editor.py)."""
 
 import pytest
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import MagicMock
 
 from userbot.editor import (
     format_partner_line, build_post_text, build_post_texts_for_posts,
     _build_text_for_channel_post, _compose_combined_post_text,
-    _split_combined_post_texts,
+    _split_combined_post_texts, _texts_for_channel_posts,
 )
 from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
@@ -327,6 +327,58 @@ def test_split_combined_post_texts_keeps_every_partner_and_footer_once():
     assert texts[1].endswith("FOOTER")
     combined = "\n".join(texts)
     assert sum(combined.count(f"@partner_{i:04d}") for i in range(200)) == 200
+
+
+def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
+    """Четыре package-link записи одного message_id не являются 4 частями."""
+    import userbot.editor as editor_module
+
+    monkeypatch.setattr(editor_module, "SessionLocal", lambda: db)
+    monkeypatch.setattr(db, "close", lambda: None)
+    location = Location(name="Danang", header_text="HEADER", footer_text="FOOTER")
+    db.add(location)
+    db.flush()
+    links = []
+    for index in range(4):
+        package = Package(name=f"Package {index}", position=index)
+        db.add(package)
+        db.flush()
+        for partner_index in range(7):
+            db.add(Partner(
+                package_id=package.id,
+                username=f"@partner{index}_{partner_index}_{'x' * 40}",
+                telegram_id=1000 + index * 10 + partner_index,
+                start_date=date(2025, 1, 1),
+                end_date=date.today() + timedelta(days=30),
+                is_active=True,
+                position=partner_index,
+            ))
+        for message_id, has_media in [(100, True), (101, False)]:
+            link = ChannelPost(
+                package_id=package.id,
+                location_id=location.id,
+                channel_id="@channel",
+                message_id=message_id,
+                has_media=has_media,
+            )
+            db.add(link)
+            links.append(link)
+    db.flush()
+
+    texts = _texts_for_channel_posts(links)
+
+    assert len(texts) == 8
+    by_message = {
+        message_id: {text for link, text in zip(links, texts) if link.message_id == message_id}
+        for message_id in (100, 101)
+    }
+    assert all(len(texts_for_message) == 1 for texts_for_message in by_message.values())
+    first, second = (next(iter(by_message[message_id])) for message_id in (100, 101))
+    assert first.startswith("HEADER") and "FOOTER" not in first
+    assert not second.startswith("HEADER") and second.endswith("FOOTER")
+    combined = f"{first}\n{second}"
+    assert sum(combined.count(f"@partner{index}_{partner_index}_")
+               for index in range(4) for partner_index in range(7)) == 28
 
 
 def test_format_partner_line_no_username_no_display_name():
