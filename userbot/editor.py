@@ -223,7 +223,8 @@ def _partner_groups(partners: list[Partner], template: str,
 
 
 def _compose_combined_post_text(post_packages: list[Package],
-                                location_id: int | None = None) -> str:
+                                location_id: int | None = None,
+                                text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
     if not post_packages:
         return "Список пуст."
 
@@ -261,10 +262,11 @@ def _compose_combined_post_text(post_packages: list[Package],
     text = _custom_emoji_for_pyrogram(
         _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     )
-    return _truncate_post_text(post_packages[0], text)
+    return _truncate_post_text(post_packages[0], text, text_limit)
 
 
-def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str) -> str:
+def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str,
+                                 text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
     db = SessionLocal()
     try:
         linked_posts = (
@@ -282,7 +284,9 @@ def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fall
             .order_by(Package.position, Package.id)
             .all()
         )
-        return _compose_combined_post_text(packages, location_id=cp.location_id)
+        return _compose_combined_post_text(
+            packages, location_id=cp.location_id, text_limit=text_limit
+        )
     finally:
         db.close()
 
@@ -476,7 +480,9 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     try:
         client = await _ensure_client()
         for cp, text in zip(channel_posts, texts):
-            text = _build_text_for_channel_post(package, cp, text)
+            text = _build_text_for_channel_post(
+                package, cp, text, text_limit=text_limit
+            )
             result = await _edit_post_with_client(
                 client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
             )
@@ -508,7 +514,9 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     try:
         client = await _ensure_client()
         for cp, text in zip(channel_posts, texts):
-            text = _build_text_for_channel_post(package, cp, text)
+            text = _build_text_for_channel_post(
+                package, cp, text, text_limit=text_limit
+            )
             result = await _edit_post_with_client(
                 client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
             )

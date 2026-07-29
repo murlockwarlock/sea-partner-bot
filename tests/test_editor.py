@@ -309,6 +309,19 @@ def test_compose_combined_post_text_keeps_partners_together():
     assert text.index("HEADER") < text.index("@first") < text.index("@second") < text.index("FOOTER")
 
 
+def test_compose_combined_post_text_respects_caption_limit():
+    p1 = make_package(header="HEADER", footer="FOOTER", name="Pkg1")
+    p1.partners = [
+        make_partner(f"@partner_{i:04d}", i, date(2025, 1, 1), position=i)
+        for i in range(200)
+    ]
+
+    text = _compose_combined_post_text([p1], text_limit=2048)
+
+    assert len(text) == 2048
+    assert text.endswith("...")
+
+
 def test_format_partner_line_no_username_no_display_name():
     p = make_partner("", None, date(2026, 1, 1))
     p.display_name = None
