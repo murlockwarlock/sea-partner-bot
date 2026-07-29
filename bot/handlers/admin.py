@@ -2886,6 +2886,15 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         db.commit()
         pkg_ids = set(package_ids)
         await _auto_sync_if_configured(db, bot, pkg_ids)
+        # Новая привязка может быть продолжением общего списка. Обновляем оба
+        # сообщения сразу: в первом остаётся шапка, во втором — остаток и подвал.
+        db.expire_all()
+        for package_id in package_ids:
+            package = crud.get_package(db, package_id)
+            if package:
+                channel_posts = crud.get_channel_posts(db, package_id)
+                if channel_posts:
+                    await update_package_posts(package, channel_posts)
     except Exception as e:
         db.rollback()
         await state.clear()
