@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_PARTNER_TEMPLATE = "{emoji}{username}\nID {id} с {date} {text}"
 EDIT_POST_TIMEOUT = 25
 TELEGRAM_TEXT_LIMIT = 4096
+# Активный userbot Premium: Telegram разрешает caption до 2048 символов.
+TELEGRAM_PREMIUM_CAPTION_LIMIT = 2048
 
 _client: Client | None = None
 
@@ -285,16 +287,18 @@ def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fall
         db.close()
 
 
-def _truncate_post_text(package: Package, text: str) -> str:
-    if len(text) > TELEGRAM_TEXT_LIMIT:
+def _truncate_post_text(package: Package, text: str,
+                        text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
+    if len(text) > text_limit:
         logger.warning(
-            f"Пост пакета '{package.name}' превышает {TELEGRAM_TEXT_LIMIT} символов ({len(text)}). Обрезаем."
+            f"Пост пакета '{package.name}' превышает {text_limit} символов ({len(text)}). Обрезаем."
         )
-        text = text[:TELEGRAM_TEXT_LIMIT - 3] + "..."
+        text = text[:text_limit - 3] + "..."
     return text
 
 
-def build_post_text(package: Package, active_partners: list[Partner], for_aiogram: bool = False) -> str:
+def build_post_text(package: Package, active_partners: list[Partner], for_aiogram: bool = False,
+                    text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
     """
     Собирает текст поста:
       [header_text — HTML доверенный]
@@ -313,11 +317,12 @@ def build_post_text(package: Package, active_partners: list[Partner], for_aiogra
     text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     if not for_aiogram:
         text = _custom_emoji_for_pyrogram(text)
-    return _truncate_post_text(package, text)
+    return _truncate_post_text(package, text, text_limit)
 
 
 def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
-                               post_count: int, for_aiogram: bool = False) -> list[str]:
+                               post_count: int, for_aiogram: bool = False,
+                               text_limit: int = TELEGRAM_TEXT_LIMIT) -> list[str]:
     """Возвращает текст для каждого привязанного поста, разбивая партнёров по лимиту Telegram."""
     post_count = max(1, post_count)
     header, middle, footer, loc_pt = _prepare_template_text(package, for_aiogram)
@@ -333,8 +338,8 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
     full_text = _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     if not for_aiogram:
         full_text = _custom_emoji_for_pyrogram(full_text)
-    if post_count == 1 or len(full_text) <= TELEGRAM_TEXT_LIMIT:
-        return [_truncate_post_text(package, full_text)] * post_count
+    if post_count == 1 or len(full_text) <= text_limit:
+        return [_truncate_post_text(package, full_text, text_limit)] * post_count
 
     chunks: list[list[tuple[bool, str]]] = [[]]
     for group_is_long_term, line in partner_lines:
@@ -343,7 +348,7 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
         candidate_new = [item for is_long, item in candidate if not is_long]
         if (len(_compose_post_text(
                 header, candidate_long, middle, candidate_new, footer
-        )) <= TELEGRAM_TEXT_LIMIT
+        )) <= text_limit
                 or not chunks[-1]):
             chunks[-1].append((group_is_long_term, line))
             continue
@@ -359,7 +364,7 @@ def build_post_texts_for_posts(package: Package, active_partners: list[Partner],
         text = _compose_post_text(header, chunk_long, middle, chunk_new, footer)
         if not for_aiogram:
             text = _custom_emoji_for_pyrogram(text)
-        texts.append(_truncate_post_text(package, text))
+        texts.append(_truncate_post_text(package, text, text_limit))
     while len(texts) < post_count:
         text = _compose_post_text(header, [], middle, [], footer)
         texts.append(_custom_emoji_for_pyrogram(text) if not for_aiogram else text)
@@ -460,7 +465,12 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
         return 0, 0
 
     active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
-    texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
+    text_limit = (TELEGRAM_PREMIUM_CAPTION_LIMIT
+                  if any(post.has_media for post in channel_posts)
+                  else TELEGRAM_TEXT_LIMIT)
+    texts = build_post_texts_for_posts(
+        package, active_partners, len(channel_posts), text_limit=text_limit
+    )
 
     ok, fail = 0, 0
     try:
@@ -487,7 +497,12 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
         return []
 
     active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
-    texts = build_post_texts_for_posts(package, active_partners, len(channel_posts))
+    text_limit = (TELEGRAM_PREMIUM_CAPTION_LIMIT
+                  if any(post.has_media for post in channel_posts)
+                  else TELEGRAM_TEXT_LIMIT)
+    texts = build_post_texts_for_posts(
+        package, active_partners, len(channel_posts), text_limit=text_limit
+    )
 
     results: list[PostUpdateResult] = []
     try:

@@ -280,6 +280,21 @@ def test_build_post_texts_for_posts_splits_long_partner_list():
     assert "@very_long_username_0100" in "\n".join(texts)
 
 
+def test_build_post_texts_for_posts_respects_premium_caption_limit():
+    pkg = make_package(header="Шапка", footer="Подвал")
+    partners = [
+        make_partner(f"@very_long_username_{i:04d}", 1000000 + i, date(2025, 1, 1))
+        for i in range(100)
+    ]
+
+    texts = build_post_texts_for_posts(
+        pkg, partners, post_count=2, text_limit=2048
+    )
+
+    assert len(texts) == 2
+    assert all(len(text) <= 2048 for text in texts)
+
+
 def test_compose_combined_post_text_keeps_partners_together():
     p1 = make_package(header="HEADER", footer="FOOTER", name="Pkg1")
     p1.partners = [make_partner("@first", 1, date(2025, 1, 1), position=0, partner_id=1)]
