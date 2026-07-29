@@ -318,8 +318,9 @@ def test_compose_combined_post_text_respects_caption_limit():
 
     text = _compose_combined_post_text([p1], text_limit=2048)
 
-    assert len(text) == 2048
-    assert text.endswith("...")
+    assert len(text) <= 2048
+    assert text.startswith("HEADER")
+    assert text.endswith("FOOTER")
 
 
 def test_format_partner_line_no_username_no_display_name():

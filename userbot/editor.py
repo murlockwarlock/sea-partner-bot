@@ -222,6 +222,38 @@ def _partner_groups(partners: list[Partner], template: str,
     )
 
 
+def _compose_post_text_with_limit(package: Package, header: str,
+                                  long_term_lines: list[str], middle: str,
+                                  new_lines: list[str], footer: str,
+                                  text_limit: int) -> str:
+    """Сохраняет шапку и подвал, сокращая при необходимости только партнёров."""
+    selected_long: list[str] = []
+    selected_new: list[str] = []
+
+    def render(long_lines: list[str], new_partner_lines: list[str]) -> str:
+        return _custom_emoji_for_pyrogram(
+            _compose_post_text(header, long_lines, middle, new_partner_lines, footer)
+        )
+
+    base = render([], [])
+    if len(base) > text_limit:
+        return _truncate_post_text(package, base, text_limit)
+
+    for line in long_term_lines:
+        candidate = render(selected_long + [line], selected_new)
+        if len(candidate) > text_limit:
+            continue
+        selected_long.append(line)
+
+    for line in new_lines:
+        candidate = render(selected_long, selected_new + [line])
+        if len(candidate) > text_limit:
+            continue
+        selected_new.append(line)
+
+    return render(selected_long, selected_new)
+
+
 def _compose_combined_post_text(post_packages: list[Package],
                                 location_id: int | None = None,
                                 text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
@@ -259,10 +291,10 @@ def _compose_combined_post_text(post_packages: list[Package],
 
     long_term_lines = [line for _, _, line in sorted(long_term_rows)]
     new_lines = [line for _, _, line in sorted(new_rows)]
-    text = _custom_emoji_for_pyrogram(
-        _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    return _compose_post_text_with_limit(
+        post_packages[0], header, long_term_lines, middle, new_lines, footer,
+        text_limit,
     )
-    return _truncate_post_text(post_packages[0], text, text_limit)
 
 
 def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str,
