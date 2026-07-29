@@ -10,6 +10,7 @@ Userbot (Pyrogram) — редактирование постов в Telegram-к�
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import date
 
@@ -34,6 +35,8 @@ TELEGRAM_TEXT_LIMIT = 4096
 TELEGRAM_PREMIUM_CAPTION_LIMIT = 2048
 
 _client: Client | None = None
+_post_update_alerted_at: dict[tuple[tuple[str, int], ...], float] = {}
+POST_UPDATE_ALERT_COOLDOWN = 600
 
 
 @dataclass
@@ -42,6 +45,41 @@ class PostUpdateResult:
     message_id: int
     ok: bool
     reason: str
+
+
+async def _notify_post_update_failure(package: Package,
+                                      channel_posts: list[ChannelPost],
+                                      reason: str) -> None:
+    """Сообщает в лог-чат о реальной проблеме обновления без спама дублями."""
+    post_keys = tuple(sorted({(post.channel_id, post.message_id) for post in channel_posts}))
+    now = time.monotonic()
+    if now - _post_update_alerted_at.get(post_keys, 0) < POST_UPDATE_ALERT_COOLDOWN:
+        return
+    _post_update_alerted_at[post_keys] = now
+    try:
+        from aiogram import Bot
+        from bot.utils import notify_log_chat
+        from config import BOT_TOKEN
+
+        if not BOT_TOKEN:
+            logger.error("Не отправили тревогу об обновлении поста: BOT_TOKEN не задан")
+            return
+        post_refs = ", ".join(f"{channel_id}/{message_id}" for channel_id, message_id in post_keys)
+        bot = Bot(BOT_TOKEN)
+        try:
+            await notify_log_chat(
+                bot,
+                "🚨 <b>Не обновлён список партнёров</b>\n"
+                f"Пакет: <b>{package.name}</b>\n"
+                f"Пост: <code>{post_refs}</code>\n"
+                f"Причина: {reason}\n\n"
+                "Список в Telegram не менялся: ни один партнёр не был сокращён. "
+                "Нужно привязать пост-продолжение либо заменить медиа-пост текстовым."
+            )
+        finally:
+            await bot.session.close()
+    except Exception:
+        logger.exception("Не удалось отправить тревогу об обновлении поста")
 
 
 def get_client() -> Client:
@@ -572,6 +610,7 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
         texts = _texts_for_channel_posts(channel_posts)
     except ValueError as exc:
         logger.error("Не обновили посты пакета '%s': %s", package.name, exc)
+        await _notify_post_update_failure(package, channel_posts, str(exc))
         return 0, len(channel_posts)
 
     ok, fail = 0, 0
@@ -589,6 +628,8 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     except asyncio.TimeoutError:
         logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
         fail = len(channel_posts) - ok
+    if fail:
+        await _notify_post_update_failure(package, channel_posts, "не удалось отредактировать один или несколько постов")
     return ok, fail
 
 
@@ -601,6 +642,7 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
         texts = _texts_for_channel_posts(channel_posts)
     except ValueError as exc:
         logger.error("Не обновили посты пакета '%s': %s", package.name, exc)
+        await _notify_post_update_failure(package, channel_posts, str(exc))
         return [PostUpdateResult(
             cp.channel_id, cp.message_id, False, str(exc)
         ) for cp in channel_posts]
@@ -622,4 +664,10 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
                 results.append(PostUpdateResult(
                     cp.channel_id, cp.message_id, False, "таймаут подключения userbot"
                 ))
+    failed = [result for result in results if not result.ok]
+    if failed:
+        await _notify_post_update_failure(
+            package, channel_posts,
+            "; ".join(sorted({result.reason for result in failed}))
+        )
     return results
