@@ -7,7 +7,8 @@ from unittest.mock import MagicMock
 from userbot.editor import (
     format_partner_line, build_post_text, build_post_texts_for_posts,
     _build_text_for_channel_post, _compose_combined_post_text,
-    _split_combined_post_texts, _texts_for_channel_posts,
+    _expand_continuation_posts, _split_combined_post_texts,
+    _texts_for_channel_posts,
 )
 from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
@@ -363,11 +364,20 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
             )
             db.add(link)
             links.append(link)
+        mirror_link = ChannelPost(
+            package_id=package.id,
+            location_id=location.id,
+            channel_id="@mirror",
+            message_id=5,
+            has_media=False,
+        )
+        db.add(mirror_link)
+        links.append(mirror_link)
     db.flush()
 
     texts = _texts_for_channel_posts(links)
 
-    assert len(texts) == 8
+    assert len(texts) == 12
     by_message = {
         message_id: {text for link, text in zip(links, texts) if link.message_id == message_id}
         for message_id in (100, 101)
@@ -379,6 +389,19 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
     combined = f"{first}\n{second}"
     assert sum(combined.count(f"@partner{index}_{partner_index}_")
                for index in range(4) for partner_index in range(7)) == 28
+    mirror_texts = {
+        text for link, text in zip(links, texts) if link.channel_id == "@mirror"
+    }
+    assert len(mirror_texts) == 1
+    mirror = next(iter(mirror_texts))
+    assert mirror.startswith("HEADER") and mirror.endswith("FOOTER")
+    assert sum(mirror.count(f"@partner{index}_{partner_index}_")
+               for index in range(4) for partner_index in range(7)) == 28
+
+    expanded = _expand_continuation_posts([links[0]])
+    assert {(post.channel_id, post.message_id) for post in expanded} == {
+        ("@channel", 100), ("@channel", 101),
+    }
 
 
 def test_format_partner_line_no_username_no_display_name():

@@ -397,7 +397,7 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
             (cp.channel_id, cp.message_id): cp for cp in channel_posts
         }
         linked_ids: dict[tuple[str, int], tuple[int, ...]] = {}
-        groups: dict[tuple[tuple[int, ...], int | None], list[ChannelPost]] = {}
+        groups: dict[tuple[str, tuple[int, ...], int | None], list[ChannelPost]] = {}
         for cp in unique_posts.values():
             post_key = (cp.channel_id, cp.message_id)
             package_ids = linked_ids.get(post_key)
@@ -409,10 +409,10 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
                     .all()
                 )}))
                 linked_ids[post_key] = package_ids
-            groups.setdefault((package_ids, cp.location_id), []).append(cp)
+            groups.setdefault((cp.channel_id, package_ids, cp.location_id), []).append(cp)
 
         rendered: dict[tuple[str, int], str] = {}
-        for (package_ids, location_id), posts in groups.items():
+        for (_, package_ids, location_id), posts in groups.items():
             packages = (
                 db.query(Package)
                 .filter(Package.id.in_(package_ids))
@@ -431,6 +431,46 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
             rendered.update({(post.channel_id, post.message_id): text
                              for post, text in zip(posts, texts)})
         return [rendered[(cp.channel_id, cp.message_id)] for cp in channel_posts]
+    finally:
+        db.close()
+
+
+def _expand_continuation_posts(channel_posts: list[ChannelPost]) -> list[ChannelPost]:
+    """Добавляет сообщения-продолжения с тем же набором пакетов.
+
+    Обновление часто запускается по одной ChannelPost-записи. Для общего
+    списка этого недостаточно: надо отредактировать все его продолжения.
+    """
+    db = SessionLocal()
+    try:
+        expanded: dict[tuple[str, int], ChannelPost] = {
+            (cp.channel_id, cp.message_id): cp for cp in channel_posts
+        }
+        checked: set[tuple[str, tuple[int, ...], int | None]] = set()
+        for cp in list(expanded.values()):
+            linked_ids = tuple(sorted({row.package_id for row in (
+                db.query(ChannelPost)
+                .filter(ChannelPost.channel_id == cp.channel_id,
+                        ChannelPost.message_id == cp.message_id)
+                .all()
+            )}))
+            group_key = (cp.channel_id, linked_ids, cp.location_id)
+            if group_key in checked:
+                continue
+            checked.add(group_key)
+            candidates = db.query(ChannelPost).filter(
+                ChannelPost.location_id == cp.location_id,
+                ChannelPost.channel_id == cp.channel_id,
+            ).all() if cp.location_id is not None else []
+            by_message: dict[tuple[str, int], list[ChannelPost]] = {}
+            for candidate in candidates:
+                by_message.setdefault(
+                    (candidate.channel_id, candidate.message_id), []
+                ).append(candidate)
+            for message_key, rows in by_message.items():
+                if tuple(sorted({row.package_id for row in rows})) == linked_ids:
+                    expanded.setdefault(message_key, rows[0])
+        return sorted(expanded.values(), key=lambda post: (post.channel_id, post.message_id))
     finally:
         db.close()
 
@@ -612,6 +652,8 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     if not channel_posts:
         return 0, 0
 
+    channel_posts = _expand_continuation_posts(channel_posts)
+
     try:
         texts = _texts_for_channel_posts(channel_posts)
     except ValueError as exc:
@@ -643,6 +685,8 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     """Обновляет посты пакета и возвращает результат по каждому посту."""
     if not channel_posts:
         return []
+
+    channel_posts = _expand_continuation_posts(channel_posts)
 
     try:
         texts = _texts_for_channel_posts(channel_posts)
