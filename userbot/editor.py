@@ -222,43 +222,9 @@ def _partner_groups(partners: list[Partner], template: str,
     )
 
 
-def _compose_post_text_with_limit(package: Package, header: str,
-                                  long_term_lines: list[str], middle: str,
-                                  new_lines: list[str], footer: str,
-                                  text_limit: int) -> str:
-    """Сохраняет шапку и подвал, сокращая при необходимости только партнёров."""
-    selected_long: list[str] = []
-    selected_new: list[str] = []
-
-    def render(long_lines: list[str], new_partner_lines: list[str]) -> str:
-        return _custom_emoji_for_pyrogram(
-            _compose_post_text(header, long_lines, middle, new_partner_lines, footer)
-        )
-
-    base = render([], [])
-    if len(base) > text_limit:
-        return _truncate_post_text(package, base, text_limit)
-
-    for line in long_term_lines:
-        candidate = render(selected_long + [line], selected_new)
-        if len(candidate) > text_limit:
-            continue
-        selected_long.append(line)
-
-    for line in new_lines:
-        candidate = render(selected_long, selected_new + [line])
-        if len(candidate) > text_limit:
-            continue
-        selected_new.append(line)
-
-    return render(selected_long, selected_new)
-
-
-def _compose_combined_post_text(post_packages: list[Package],
-                                location_id: int | None = None,
-                                text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
+def _combined_post_parts(post_packages: list[Package], location_id: int | None = None):
     if not post_packages:
-        return "Список пуст."
+        return "", "", "", [], []
 
     header = ""
     middle = ""
@@ -291,10 +257,64 @@ def _compose_combined_post_text(post_packages: list[Package],
 
     long_term_lines = [line for _, _, line in sorted(long_term_rows)]
     new_lines = [line for _, _, line in sorted(new_rows)]
-    return _compose_post_text_with_limit(
-        post_packages[0], header, long_term_lines, middle, new_lines, footer,
-        text_limit,
+    return header, middle, footer, long_term_lines, new_lines
+
+
+def _compose_combined_post_text(post_packages: list[Package],
+                                location_id: int | None = None,
+                                text_limit: int = TELEGRAM_TEXT_LIMIT) -> str:
+    if not post_packages:
+        return "Список пуст."
+    header, middle, footer, long_term_lines, new_lines = _combined_post_parts(
+        post_packages, location_id
     )
+    text = _custom_emoji_for_pyrogram(
+        _compose_post_text(header, long_term_lines, middle, new_lines, footer)
+    )
+    if len(text) > text_limit:
+        raise ValueError(
+            f"Общий пост '{post_packages[0].name}' требует {len(text)} символов, лимит {text_limit}"
+        )
+    return text
+
+
+def _split_combined_post_texts(post_packages: list[Package],
+                               location_id: int | None,
+                               text_limits: list[int]) -> list[str]:
+    """Делит общий список между постами без потери партнёров и без повторов шапки/подвала."""
+    if not post_packages:
+        return ["Список пуст."] * len(text_limits)
+    header, middle, footer, long_lines, new_lines = _combined_post_parts(
+        post_packages, location_id
+    )
+    chunks: list[list[tuple[bool, str]]] = [[] for _ in text_limits]
+    part = 0
+
+    def render(index: int, items: list[tuple[bool, str]]) -> str:
+        long = [line for is_long, line in items if is_long]
+        new = [line for is_long, line in items if not is_long]
+        return _custom_emoji_for_pyrogram(_compose_post_text(
+            header if index == 0 else "",
+            long,
+            middle if new else "",
+            new,
+            footer if index == len(text_limits) - 1 else "",
+        ))
+
+    for item in [(True, line) for line in long_lines] + [(False, line) for line in new_lines]:
+        while part < len(chunks):
+            candidate = chunks[part] + [item]
+            if len(render(part, candidate)) <= text_limits[part]:
+                chunks[part].append(item)
+                break
+            part += 1
+        if part == len(chunks):
+            raise ValueError("Не хватает привязанных постов для полного списка партнёров")
+
+    texts = [render(index, chunk) for index, chunk in enumerate(chunks)]
+    if any(len(text) > limit for text, limit in zip(texts, text_limits)):
+        raise ValueError("Подвал не помещается в последний пост")
+    return texts
 
 
 def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str,
@@ -319,6 +339,54 @@ def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fall
         return _compose_combined_post_text(
             packages, location_id=cp.location_id, text_limit=text_limit
         )
+    finally:
+        db.close()
+
+
+def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
+    """Рендерит связанные посты как единый список без потери партнёров.
+
+    У сообщений-продолжений один и тот же набор Package. Шапка остаётся в
+    первом сообщении, подвал — в последнем; строки партнёров распределяются
+    между ними с учётом лимита caption/text каждого сообщения.
+    """
+    db = SessionLocal()
+    try:
+        linked_ids: dict[tuple[str, int], tuple[int, ...]] = {}
+        groups: dict[tuple[tuple[int, ...], int | None], list[ChannelPost]] = {}
+        for cp in channel_posts:
+            post_key = (cp.channel_id, cp.message_id)
+            package_ids = linked_ids.get(post_key)
+            if package_ids is None:
+                package_ids = tuple(sorted({row.package_id for row in (
+                    db.query(ChannelPost)
+                    .filter(ChannelPost.channel_id == cp.channel_id,
+                            ChannelPost.message_id == cp.message_id)
+                    .all()
+                )}))
+                linked_ids[post_key] = package_ids
+            groups.setdefault((package_ids, cp.location_id), []).append(cp)
+
+        rendered: dict[tuple[str, int], str] = {}
+        for (package_ids, location_id), posts in groups.items():
+            packages = (
+                db.query(Package)
+                .filter(Package.id.in_(package_ids))
+                .order_by(Package.position, Package.id)
+                .all()
+            )
+            posts.sort(key=lambda post: post.message_id)
+            limits = [TELEGRAM_PREMIUM_CAPTION_LIMIT if post.has_media else TELEGRAM_TEXT_LIMIT
+                      for post in posts]
+            if len(posts) == 1:
+                texts = [_compose_combined_post_text(
+                    packages, location_id=location_id, text_limit=limits[0]
+                )]
+            else:
+                texts = _split_combined_post_texts(packages, location_id, limits)
+            rendered.update({(post.channel_id, post.message_id): text
+                             for post, text in zip(posts, texts)})
+        return [rendered[(cp.channel_id, cp.message_id)] for cp in channel_posts]
     finally:
         db.close()
 
@@ -500,21 +568,16 @@ async def update_package_posts(package: Package, channel_posts: list[ChannelPost
     if not channel_posts:
         return 0, 0
 
-    active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
-    text_limit = (TELEGRAM_PREMIUM_CAPTION_LIMIT
-                  if any(post.has_media for post in channel_posts)
-                  else TELEGRAM_TEXT_LIMIT)
-    texts = build_post_texts_for_posts(
-        package, active_partners, len(channel_posts), text_limit=text_limit
-    )
+    try:
+        texts = _texts_for_channel_posts(channel_posts)
+    except ValueError as exc:
+        logger.error("Не обновили посты пакета '%s': %s", package.name, exc)
+        return 0, len(channel_posts)
 
     ok, fail = 0, 0
     try:
         client = await _ensure_client()
         for cp, text in zip(channel_posts, texts):
-            text = _build_text_for_channel_post(
-                package, cp, text, text_limit=text_limit
-            )
             result = await _edit_post_with_client(
                 client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
             )
@@ -534,21 +597,18 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     if not channel_posts:
         return []
 
-    active_partners = sorted([p for p in package.partners if p.is_active and not p.is_hidden], key=lambda p: p.position)
-    text_limit = (TELEGRAM_PREMIUM_CAPTION_LIMIT
-                  if any(post.has_media for post in channel_posts)
-                  else TELEGRAM_TEXT_LIMIT)
-    texts = build_post_texts_for_posts(
-        package, active_partners, len(channel_posts), text_limit=text_limit
-    )
+    try:
+        texts = _texts_for_channel_posts(channel_posts)
+    except ValueError as exc:
+        logger.error("Не обновили посты пакета '%s': %s", package.name, exc)
+        return [PostUpdateResult(
+            cp.channel_id, cp.message_id, False, str(exc)
+        ) for cp in channel_posts]
 
     results: list[PostUpdateResult] = []
     try:
         client = await _ensure_client()
         for cp, text in zip(channel_posts, texts):
-            text = _build_text_for_channel_post(
-                package, cp, text, text_limit=text_limit
-            )
             result = await _edit_post_with_client(
                 client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
             )

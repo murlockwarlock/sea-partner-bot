@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 from userbot.editor import (
     format_partner_line, build_post_text, build_post_texts_for_posts,
     _build_text_for_channel_post, _compose_combined_post_text,
+    _split_combined_post_texts,
 )
 from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
@@ -309,18 +310,23 @@ def test_compose_combined_post_text_keeps_partners_together():
     assert text.index("HEADER") < text.index("@first") < text.index("@second") < text.index("FOOTER")
 
 
-def test_compose_combined_post_text_respects_caption_limit():
+def test_split_combined_post_texts_keeps_every_partner_and_footer_once():
     p1 = make_package(header="HEADER", footer="FOOTER", name="Pkg1")
     p1.partners = [
         make_partner(f"@partner_{i:04d}", i, date(2025, 1, 1), position=i)
         for i in range(200)
     ]
 
-    text = _compose_combined_post_text([p1], text_limit=2048)
+    texts = _split_combined_post_texts([p1], None, [2048, 4096])
 
-    assert len(text) <= 2048
-    assert text.startswith("HEADER")
-    assert text.endswith("FOOTER")
+    assert len(texts) == 2
+    assert len(texts[0]) <= 2048
+    assert len(texts[1]) <= 4096
+    assert texts[0].startswith("HEADER")
+    assert "FOOTER" not in texts[0]
+    assert texts[1].endswith("FOOTER")
+    combined = "\n".join(texts)
+    assert sum(combined.count(f"@partner_{i:04d}") for i in range(200)) == 200
 
 
 def test_format_partner_line_no_username_no_display_name():
