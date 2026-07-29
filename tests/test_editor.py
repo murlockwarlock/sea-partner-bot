@@ -8,7 +8,7 @@ from userbot.editor import (
     format_partner_line, build_post_text, build_post_texts_for_posts,
     _build_text_for_channel_post, _compose_combined_post_text,
     _expand_continuation_posts, _split_combined_post_texts,
-    _texts_for_channel_posts,
+    _telegram_text_length, _texts_for_channel_posts,
 )
 from database.models import ChannelPost, Location, Package, PackageLocation, Partner
 
@@ -219,13 +219,30 @@ def test_build_post_text_ends_with_dots_on_truncation():
         assert text.endswith("...")
 
 
-def test_build_post_text_no_html_injection_in_username():
+def test_build_post_text_escapes_html_in_username():
     """Username партнёра не должен интерпретироваться как HTML."""
     pkg = make_package(header="Safe header")
     p = make_partner("<script>alert(1)</script>", 1, date(2025, 1, 1))
     text = build_post_text(pkg, [p])
-    # Тег должен присутствовать как plain text (не выполняться)
-    assert "<script>" in text  # сохраняется as-is (не экранируется нами, экранирует Telegram)
+    assert "<script>" not in text
+    assert "&lt;script&gt;" in text
+
+
+def test_telegram_text_length_uses_visible_utf16_text():
+    text = '<emoji id="123">💎</emoji><b>A</b>'
+
+    assert len(text) > 20
+    assert _telegram_text_length(text) == 3  # emoji = 2 UTF-16 units, A = 1
+
+
+def test_combined_limit_ignores_html_markup_length():
+    emoji = '<emoji id="1234567890123456789">💎</emoji>'
+    pkg = make_package(header=emoji * 500, name="Markup")
+
+    text = _compose_combined_post_text([pkg], text_limit=2048)
+
+    assert len(text) > 2048
+    assert _telegram_text_length(text) == 1000
 
 
 def test_build_post_text_order():
@@ -347,7 +364,7 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
         for partner_index in range(7):
             db.add(Partner(
                 package_id=package.id,
-                username=f"@partner{index}_{partner_index}_{'x' * 40}",
+                username=f"@partner{index}_{partner_index}_{'x' * 90}",
                 telegram_id=1000 + index * 10 + partner_index,
                 start_date=date(2025, 1, 1),
                 end_date=date.today() + timedelta(days=30),
@@ -361,6 +378,8 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
                 channel_id="@channel",
                 message_id=message_id,
                 has_media=has_media,
+                continuation_group_id="danang:@channel",
+                part_order=message_id - 100,
             )
             db.add(link)
             links.append(link)
@@ -370,6 +389,8 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
             channel_id="@mirror",
             message_id=5,
             has_media=False,
+            continuation_group_id="danang:@mirror",
+            part_order=0,
         )
         db.add(mirror_link)
         links.append(mirror_link)
@@ -402,6 +423,20 @@ def test_shared_package_links_are_one_telegram_post(db, monkeypatch):
     assert {(post.channel_id, post.message_id) for post in expanded} == {
         ("@channel", 100), ("@channel", 101),
     }
+
+
+def test_unused_continuation_gets_marker_instead_of_duplicate_footer():
+    package = make_package(header="HEADER", footer="FOOTER")
+    package.partners = [make_partner("@partner", 1, date(2026, 1, 1))]
+
+    first, second = _split_combined_post_texts(
+        [package], None, [2048, 4096]
+    )
+
+    assert first.startswith("HEADER")
+    assert "@partner" in first
+    assert first.endswith("FOOTER")
+    assert second == "Продолжение списка не требуется."
 
 
 def test_format_partner_line_no_username_no_display_name():

@@ -188,6 +188,12 @@ class Partner(Base):
 class ChannelPost(Base):
     """Привязка пакета к посту в канале."""
     __tablename__ = "channel_posts"
+    __table_args__ = (
+        UniqueConstraint(
+            "package_id", "channel_id", "message_id",
+            name="uq_channel_posts_package_channel_message",
+        ),
+    )
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     package_id = Column(Integer, ForeignKey("packages.id"), nullable=False)
@@ -198,6 +204,9 @@ class ChannelPost(Base):
     has_media = Column(Boolean, default=False)
     # JSON-список message_id для альбома (если медиа-группа)
     album_message_ids = Column(Text, nullable=True)
+    # Явная группа и порядок сообщений-продолжений.
+    continuation_group_id = Column(String(255), nullable=True)
+    part_order = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
     package = relationship("Package", back_populates="channel_posts")
@@ -358,6 +367,14 @@ def init_db():
             }
             if "location_id" not in channel_post_columns:
                 conn.exec_driver_sql("ALTER TABLE channel_posts ADD COLUMN location_id INTEGER")
+            if "continuation_group_id" not in channel_post_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE channel_posts ADD COLUMN continuation_group_id VARCHAR(255)"
+                )
+            if "part_order" not in channel_post_columns:
+                conn.exec_driver_sql(
+                    "ALTER TABLE channel_posts ADD COLUMN part_order INTEGER DEFAULT 0 NOT NULL"
+                )
             conn.exec_driver_sql(
                 "UPDATE channel_posts AS cp SET location_id = ("
                 "SELECT pl.location_id FROM package_locations AS pl "
@@ -374,6 +391,24 @@ def init_db():
                 ") "
                 "ORDER BY pl.position, pl.id LIMIT 1"
                 ") WHERE location_id IS NULL"
+            )
+            conn.exec_driver_sql(
+                "UPDATE channel_posts SET continuation_group_id = "
+                "'loc:' || location_id || ':channel:' || channel_id "
+                "WHERE continuation_group_id IS NULL AND location_id IS NOT NULL"
+            )
+            conn.exec_driver_sql(
+                "UPDATE channel_posts AS cp SET part_order = ("
+                "SELECT COUNT(DISTINCT older.message_id) FROM channel_posts AS older "
+                "WHERE older.continuation_group_id = cp.continuation_group_id "
+                "AND older.channel_id = cp.channel_id "
+                "AND older.message_id < cp.message_id"
+                ") WHERE cp.continuation_group_id IS NOT NULL"
+            )
+            conn.exec_driver_sql(
+                "CREATE UNIQUE INDEX IF NOT EXISTS "
+                "uq_channel_posts_package_channel_message "
+                "ON channel_posts(package_id, channel_id, message_id)"
             )
             # Миграция: packages.location_id → package_locations (many-to-many).
             # Колонка location_id остаётся в таблице для совместимости с SQLAlchemy-метаданными,

@@ -1343,6 +1343,22 @@ async def location_unbind_package_do(callback: CallbackQuery, state: FSMContext)
         db.commit()
         await state.clear()
         packages = crud.get_packages(db, loc_id)
+        refresh_failures = []
+        seen_groups = set()
+        for post in crud.get_location_channel_posts(db, loc_id):
+            group_key = (
+                post.channel_id,
+                post.continuation_group_id or f"message:{post.message_id}",
+            )
+            if group_key in seen_groups:
+                continue
+            seen_groups.add(group_key)
+            remaining_package = crud.get_package(db, post.package_id)
+            if remaining_package:
+                results = await update_package_posts_detailed(
+                    remaining_package, [post]
+                )
+                refresh_failures.extend(result for result in results if not result.ok)
         loc = crud.get_location(db, loc_id)
         loc_name = f"{loc.emoji} {loc.name}".strip() if loc else f"ID {loc_id}"
         await notify_log_chat(
@@ -1351,8 +1367,12 @@ async def location_unbind_package_do(callback: CallbackQuery, state: FSMContext)
             f"Пакет: {format_package_ref(pkg, loc)}\n"
             f"Пост: {loc_name}"
         )
+        refresh_note = (
+            "\n⚠️ Telegram-пост не обновился; ошибка отправлена в лог."
+            if refresh_failures else ""
+        )
         await callback.message.edit_text(
-            f"✅ Пакет <b>{pkg.name}</b> отвязан от поста.",
+            f"✅ Пакет <b>{pkg.name}</b> отвязан от поста.{refresh_note}",
             reply_markup=_location_packages_panel_kb(loc_id, packages)
         )
     finally:
@@ -2831,27 +2851,58 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
     data = await state.get_data()
     package_ids = data.get("package_ids") or [data["package_id"]]
     post_info = None
-    detect_note = ""
-
     try:
         post_info = await asyncio.wait_for(
             get_post_info(data["channel_id"], data["message_id"]),
             timeout=20.0
         )
     except asyncio.TimeoutError:
-        detect_note = "\n⚠️ Таймаут определения типа поста. Сохранил как текстовый пост."
+        post_info = None
     except Exception as e:
-        detect_note = f"\n⚠️ Не удалось определить тип поста: {e}. Сохранил как текстовый пост."
+        logger.warning("Не удалось проверить привязываемый пост: %s", e)
+        post_info = None
+
+    if not post_info:
+        await state.clear()
+        return (
+            "❌ Не удалось прочитать пост через userbot. Привязка не сохранена — "
+            "проверьте ссылку и доступ userbot к каналу."
+        )
 
     has_media = bool(post_info and post_info.get("has_media"))
 
     db = SessionLocal()
+    update_results = []
     try:
         packages = []
         location = (
             crud.get_location(db, data["location_id"])
             if data.get("location_id") else None
         )
+        continuation_group_id = None
+        part_order = 0
+        if data.get("location_id") is not None:
+            continuation_group_id = (
+                f"loc:{data['location_id']}:channel:{data['channel_id']}"
+            )
+            existing_message = (
+                db.query(crud.ChannelPost)
+                .filter(crud.ChannelPost.location_id == data["location_id"],
+                        crud.ChannelPost.channel_id == data["channel_id"],
+                        crud.ChannelPost.message_id == data["message_id"])
+                .first()
+            )
+            if existing_message:
+                part_order = existing_message.part_order
+            else:
+                last_part = (
+                    db.query(crud.ChannelPost)
+                    .filter(crud.ChannelPost.location_id == data["location_id"],
+                            crud.ChannelPost.channel_id == data["channel_id"])
+                    .order_by(crud.ChannelPost.part_order.desc())
+                    .first()
+                )
+                part_order = (last_part.part_order + 1) if last_part else 0
         for package_id in package_ids:
             existing_same_package = (
                 db.query(crud.ChannelPost)
@@ -2867,6 +2918,8 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
                     existing_same_package.has_media = has_media
                 if data.get("location_id") is not None:
                     existing_same_package.location_id = data["location_id"]
+                    existing_same_package.continuation_group_id = continuation_group_id
+                    existing_same_package.part_order = part_order
                 package = crud.get_package(db, package_id)
                 if package:
                     packages.append(package)
@@ -2876,6 +2929,8 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
                 location_id=data.get("location_id"),
                 channel_id=data["channel_id"], message_id=data["message_id"],
                 has_media=has_media,
+                continuation_group_id=continuation_group_id,
+                part_order=part_order,
                 admin_id=admin_id, admin_username=admin_username,
             )
             package = crud.get_package(db, package_id)
@@ -2886,15 +2941,20 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         db.commit()
         pkg_ids = set(package_ids)
         await _auto_sync_if_configured(db, bot, pkg_ids)
-        # Новая привязка может быть продолжением общего списка. Обновляем оба
-        # сообщения сразу: в первом остаётся шапка, во втором — остаток и подвал.
+        # Обновляем целевую группу и проверяем результат до сообщения об успехе.
         db.expire_all()
-        for package_id in package_ids:
-            package = crud.get_package(db, package_id)
-            if package:
-                channel_posts = crud.get_channel_posts(db, package_id)
-                if channel_posts:
-                    await update_package_posts(package, channel_posts)
+        target_link = (
+            db.query(crud.ChannelPost)
+            .filter(crud.ChannelPost.package_id == package_ids[0],
+                    crud.ChannelPost.channel_id == data["channel_id"],
+                    crud.ChannelPost.message_id == data["message_id"])
+            .first()
+        )
+        target_package = crud.get_package(db, package_ids[0])
+        if target_link and target_package:
+            update_results = await update_package_posts_detailed(
+                target_package, [target_link]
+            )
     except Exception as e:
         db.rollback()
         await state.clear()
@@ -2904,6 +2964,14 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
 
     await state.clear()
     media_note = " (с медиа 🖼)" if has_media else " (только текст 📝)"
+    failures = [result for result in update_results if not result.ok]
+    if failures:
+        reasons = "; ".join(sorted({result.reason for result in failures}))
+        return (
+            f"⚠️ Пост привязан{media_note}, но список не обновлён.\n"
+            f"Причина: {reasons}\n"
+            "Привязка сохранена; исправьте причину и запустите принудительное обновление."
+        )
     await notify_log_chat(
         bot,
         f"📌 [{admin_username or admin_id}] привязал пост {post_ref}\n"
@@ -2911,14 +2979,11 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         + "\n".join(f"• {ref}" for ref in package_refs)
     )
 
-    import_note = ""
-
     return (
         f"✅ Пост привязан{media_note}!\n"
         f"Канал: <code>{data['channel_id']}</code>\n"
         f"Message ID: <code>{data['message_id']}</code>\n"
         f"Пакетов: {len(package_refs)}"
-        f"{detect_note}"
     )
 
 

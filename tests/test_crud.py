@@ -2,6 +2,7 @@
 
 import pytest
 from datetime import date, timedelta
+from sqlalchemy.exc import IntegrityError
 from database import crud
 from database.models import Location, Package, Partner, ChannelPost
 
@@ -48,6 +49,17 @@ def test_delete_location_detach_packages(db, location, package, active_partner):
     assert crud.get_package_location_ids(db, pkg_id) == []
     assert crud.get_partners(db, pkg_id) != []
     assert crud.get_channel_posts(db, pkg_id) == []
+
+
+def test_channel_post_rejects_duplicate_package_message(db, package):
+    db.add_all([
+        ChannelPost(package_id=package.id, channel_id="@channel", message_id=10),
+        ChannelPost(package_id=package.id, channel_id="@channel", message_id=10),
+    ])
+
+    with pytest.raises(IntegrityError):
+        db.commit()
+    db.rollback()
 
 
 def test_get_package_primary_location(db, location, package):

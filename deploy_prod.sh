@@ -22,6 +22,12 @@ fi
 
 SSH_CMD="${SSH_CMD:-ssh}"
 
+if [ -n "$(git status --porcelain)" ]; then
+  printf 'Refusing to deploy a dirty worktree. Commit changes first.\n' >&2
+  exit 1
+fi
+revision="$(git rev-parse HEAD)"
+
 RUNTIME_FILES=(
   "main.py"
   "config.py"
@@ -48,6 +54,7 @@ RSYNC_PROTECT=(
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
+printf '%s\n' "$revision" > "$stage/REVISION"
 
 for file in "${RUNTIME_FILES[@]}"; do
   install -m 0644 "$file" "$stage/$file"
@@ -95,6 +102,7 @@ unexpected=\$(find . -maxdepth 1 -mindepth 1 \\
   ! -name 'venv' \\
   ! -name 'main.py' \\
   ! -name 'config.py' \\
+  ! -name 'REVISION' \\
   ! -name 'bot' \\
   ! -name 'database' \\
   ! -name 'scheduler' \\

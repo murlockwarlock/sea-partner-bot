@@ -278,6 +278,8 @@ def sync_package_posts_for_location(db: Session, package_id: int, location_id: i
             message_id=post.message_id,
             has_media=post.has_media,
             album_message_ids=post.album_message_ids,
+            continuation_group_id=post.continuation_group_id,
+            part_order=post.part_order,
         )
         db.add(cp)
         db.flush()
@@ -960,6 +962,8 @@ def get_channel_posts_by_msg(db: Session, channel_id: str, message_id: int) -> l
 def add_channel_post(db: Session, package_id: int, channel_id: str, message_id: int,
                      location_id: Optional[int] = None,
                      has_media: bool = False, album_message_ids: Optional[list] = None,
+                     continuation_group_id: Optional[str] = None,
+                     part_order: int = 0,
                      admin_id: Optional[int] = None, admin_username: Optional[str] = None) -> ChannelPost:
     import json as _json
     cp = ChannelPost(
@@ -969,6 +973,8 @@ def add_channel_post(db: Session, package_id: int, channel_id: str, message_id: 
         message_id=message_id,
         has_media=has_media,
         album_message_ids=_json.dumps(album_message_ids) if album_message_ids else None,
+        continuation_group_id=continuation_group_id,
+        part_order=part_order,
     )
     db.add(cp)
     db.flush()

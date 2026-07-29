@@ -8,9 +8,11 @@ Userbot (Pyrogram) — редактирование постов в Telegram-к�
 """
 
 import json
+import html as html_lib
 import logging
 import re
 import time
+from html.parser import HTMLParser
 from dataclasses import dataclass
 from datetime import date
 
@@ -35,6 +37,7 @@ TELEGRAM_TEXT_LIMIT = 4096
 TELEGRAM_PREMIUM_CAPTION_LIMIT = 2048
 
 _client: Client | None = None
+_post_updates_lock = asyncio.Lock()
 _post_update_alerted_at: dict[tuple[tuple[str, int], ...], float] = {}
 POST_UPDATE_ALERT_COOLDOWN = 600
 
@@ -45,6 +48,26 @@ class PostUpdateResult:
     message_id: int
     ok: bool
     reason: str
+
+
+class _TelegramHTMLTextParser(HTMLParser):
+    """Извлекает видимый текст, длину которого ограничивает Telegram."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_data(self, data: str) -> None:
+        self.parts.append(data)
+
+
+def _telegram_text_length(text: str) -> int:
+    """Длина распарсенного HTML в UTF-16 code units, как в Telegram API."""
+    parser = _TelegramHTMLTextParser()
+    parser.feed(text)
+    parser.close()
+    visible = "".join(parser.parts)
+    return len(visible.encode("utf-16-le")) // 2
 
 
 async def _notify_post_update_failure(package: Package,
@@ -59,23 +82,28 @@ async def _notify_post_update_failure(package: Package,
     try:
         from aiogram import Bot
         from bot.utils import notify_log_chat
-        from config import BOT_TOKEN
+        from config import BOT_TOKEN, SUPER_ADMIN_IDS
 
         if not BOT_TOKEN:
             logger.error("Не отправили тревогу об обновлении поста: BOT_TOKEN не задан")
             return
-        post_refs = ", ".join(f"{channel_id}/{message_id}" for channel_id, message_id in post_keys)
+        post_refs = html_lib.escape(
+            ", ".join(f"{channel_id}/{message_id}" for channel_id, message_id in post_keys)
+        )
+        alert_text = (
+            "🚨 <b>Не обновлён список партнёров</b>\n"
+            f"Пакет: <b>{html_lib.escape(package.name)}</b>\n"
+            f"Пост: <code>{post_refs}</code>\n"
+            f"Причина: {html_lib.escape(reason)}\n\n"
+            "Список в Telegram не менялся: ни один партнёр не был сокращён. "
+            "Нужно привязать пост-продолжение либо заменить медиа-пост текстовым."
+        )
         bot = Bot(BOT_TOKEN)
         try:
-            await notify_log_chat(
-                bot,
-                "🚨 <b>Не обновлён список партнёров</b>\n"
-                f"Пакет: <b>{package.name}</b>\n"
-                f"Пост: <code>{post_refs}</code>\n"
-                f"Причина: {reason}\n\n"
-                "Список в Telegram не менялся: ни один партнёр не был сокращён. "
-                "Нужно привязать пост-продолжение либо заменить медиа-пост текстовым."
-            )
+            delivered = await notify_log_chat(bot, alert_text)
+            if not delivered:
+                for admin_id in SUPER_ADMIN_IDS:
+                    await bot.send_message(admin_id, alert_text, parse_mode=ParseMode.HTML)
         finally:
             await bot.session.close()
     except Exception:
@@ -123,9 +151,9 @@ def format_partner_line(partner: Partner, template: str | None = None,
     display_name = (getattr(partner, "display_name", None) or "").strip()
     has_username = bool(raw_username or display_name)
     if display_name and (not raw_username or raw_username.isdigit()):
-        username = display_name
+        username = html_lib.escape(display_name)
     elif raw_username:
-        username = f"@{raw_username}"
+        username = f"@{html_lib.escape(raw_username)}"
     else:
         username = ""
     date_str = partner.start_date.strftime("%m.%Y")
@@ -283,7 +311,10 @@ def _combined_post_parts(post_packages: list[Package], location_id: int | None =
         pt = loc_pt or getattr(package, "partner_line_template", None)
         partner_template = pt if (isinstance(pt, str) and pt) else DEFAULT_PARTNER_TEMPLATE
         pkg_auto_text = (getattr(package, "auto_text", None) or "").strip()
-        active_partners = [p for p in package.partners if p.is_active and not p.is_hidden]
+        active_partners = [
+            p for p in package.partners
+            if p.is_active and not p.is_hidden and p.is_source_present
+        ]
         long_term_rows.extend(
             (p.position, p.id, format_partner_line(p, partner_template, pkg_auto_text))
             for p in active_partners if p.is_long_term
@@ -309,9 +340,10 @@ def _compose_combined_post_text(post_packages: list[Package],
     text = _custom_emoji_for_pyrogram(
         _compose_post_text(header, long_term_lines, middle, new_lines, footer)
     )
-    if len(text) > text_limit:
+    text_length = _telegram_text_length(text)
+    if text_length > text_limit:
         raise ValueError(
-            f"Общий пост '{post_packages[0].name}' требует {len(text)} символов, лимит {text_limit}"
+            f"Общий пост '{post_packages[0].name}' требует {text_length} символов, лимит {text_limit}"
         )
     return text
 
@@ -325,34 +357,49 @@ def _split_combined_post_texts(post_packages: list[Package],
     header, middle, footer, long_lines, new_lines = _combined_post_parts(
         post_packages, location_id
     )
-    chunks: list[list[tuple[bool, str]]] = [[] for _ in text_limits]
-    part = 0
+    partner_items = (
+        [(True, line) for line in long_lines]
+        + [(False, line) for line in new_lines]
+    )
 
-    def render(index: int, items: list[tuple[bool, str]]) -> str:
-        long = [line for is_long, line in items if is_long]
-        new = [line for is_long, line in items if not is_long]
-        return _custom_emoji_for_pyrogram(_compose_post_text(
-            header if index == 0 else "",
-            long,
-            middle if new else "",
-            new,
-            footer if index == len(text_limits) - 1 else "",
-        ))
+    def try_split(used_count: int) -> list[str] | None:
+        chunks: list[list[tuple[bool, str]]] = [[] for _ in range(used_count)]
+        part = 0
 
-    for item in [(True, line) for line in long_lines] + [(False, line) for line in new_lines]:
-        while part < len(chunks):
-            candidate = chunks[part] + [item]
-            if len(render(part, candidate)) <= text_limits[part]:
-                chunks[part].append(item)
-                break
-            part += 1
-        if part == len(chunks):
-            raise ValueError("Не хватает привязанных постов для полного списка партнёров")
+        def render(index: int, items: list[tuple[bool, str]]) -> str:
+            long = [line for is_long, line in items if is_long]
+            new = [line for is_long, line in items if not is_long]
+            return _custom_emoji_for_pyrogram(_compose_post_text(
+                header if index == 0 else "",
+                long,
+                middle if new else "",
+                new,
+                footer if index == used_count - 1 else "",
+            ))
 
-    texts = [render(index, chunk) for index, chunk in enumerate(chunks)]
-    if any(len(text) > limit for text, limit in zip(texts, text_limits)):
-        raise ValueError("Подвал не помещается в последний пост")
-    return texts
+        for item in partner_items:
+            while part < used_count:
+                candidate = chunks[part] + [item]
+                if _telegram_text_length(render(part, candidate)) <= text_limits[part]:
+                    chunks[part].append(item)
+                    break
+                part += 1
+            if part == used_count:
+                return None
+
+        texts = [render(index, chunk) for index, chunk in enumerate(chunks)]
+        if any(_telegram_text_length(text) > limit
+               for text, limit in zip(texts, text_limits)):
+            return None
+        return texts
+
+    for used_count in range(1, len(text_limits) + 1):
+        texts = try_split(used_count)
+        if texts is not None:
+            return texts + ["Продолжение списка не требуется."] * (
+                len(text_limits) - used_count
+            )
+    raise ValueError("Не хватает привязанных постов для полного списка партнёров")
 
 
 def _build_text_for_channel_post(default_package: Package, cp: ChannelPost, fallback_text: str,
@@ -397,7 +444,7 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
             (cp.channel_id, cp.message_id): cp for cp in channel_posts
         }
         linked_ids: dict[tuple[str, int], tuple[int, ...]] = {}
-        groups: dict[tuple[str, tuple[int, ...], int | None], list[ChannelPost]] = {}
+        groups: dict[tuple[str, str, int | None], list[ChannelPost]] = {}
         for cp in unique_posts.values():
             post_key = (cp.channel_id, cp.message_id)
             package_ids = linked_ids.get(post_key)
@@ -409,17 +456,28 @@ def _texts_for_channel_posts(channel_posts: list[ChannelPost]) -> list[str]:
                     .all()
                 )}))
                 linked_ids[post_key] = package_ids
-            groups.setdefault((cp.channel_id, package_ids, cp.location_id), []).append(cp)
+            identity = (
+                f"group:{cp.continuation_group_id}"
+                if cp.continuation_group_id
+                else f"packages:{','.join(map(str, package_ids))}"
+            )
+            groups.setdefault((cp.channel_id, identity, cp.location_id), []).append(cp)
 
         rendered: dict[tuple[str, int], str] = {}
-        for (_, package_ids, location_id), posts in groups.items():
+        for (_, _, location_id), posts in groups.items():
+            package_sets = {
+                linked_ids[(post.channel_id, post.message_id)] for post in posts
+            }
+            if len(package_sets) != 1:
+                raise ValueError("У постов-продолжений различаются привязанные пакеты")
+            package_ids = next(iter(package_sets))
             packages = (
                 db.query(Package)
                 .filter(Package.id.in_(package_ids))
                 .order_by(Package.position, Package.id)
                 .all()
             )
-            posts.sort(key=lambda post: post.message_id)
+            posts.sort(key=lambda post: (post.part_order, post.message_id))
             limits = [TELEGRAM_PREMIUM_CAPTION_LIMIT if post.has_media else TELEGRAM_TEXT_LIMIT
                       for post in posts]
             if len(posts) == 1:
@@ -446,7 +504,7 @@ def _expand_continuation_posts(channel_posts: list[ChannelPost]) -> list[Channel
         expanded: dict[tuple[str, int], ChannelPost] = {
             (cp.channel_id, cp.message_id): cp for cp in channel_posts
         }
-        checked: set[tuple[str, tuple[int, ...], int | None]] = set()
+        checked: set[tuple[str, str, int | None]] = set()
         for cp in list(expanded.values()):
             linked_ids = tuple(sorted({row.package_id for row in (
                 db.query(ChannelPost)
@@ -454,21 +512,35 @@ def _expand_continuation_posts(channel_posts: list[ChannelPost]) -> list[Channel
                         ChannelPost.message_id == cp.message_id)
                 .all()
             )}))
-            group_key = (cp.channel_id, linked_ids, cp.location_id)
+            identity = (
+                f"group:{cp.continuation_group_id}"
+                if cp.continuation_group_id
+                else f"packages:{','.join(map(str, linked_ids))}"
+            )
+            group_key = (cp.channel_id, identity, cp.location_id)
             if group_key in checked:
                 continue
             checked.add(group_key)
-            candidates = db.query(ChannelPost).filter(
+            candidates_query = db.query(ChannelPost).filter(
                 ChannelPost.location_id == cp.location_id,
                 ChannelPost.channel_id == cp.channel_id,
-            ).all() if cp.location_id is not None else []
+            )
+            if cp.continuation_group_id:
+                candidates_query = candidates_query.filter(
+                    ChannelPost.continuation_group_id == cp.continuation_group_id
+                )
+            candidates = candidates_query.all() if cp.location_id is not None else []
             by_message: dict[tuple[str, int], list[ChannelPost]] = {}
             for candidate in candidates:
                 by_message.setdefault(
                     (candidate.channel_id, candidate.message_id), []
                 ).append(candidate)
             for message_key, rows in by_message.items():
-                if tuple(sorted({row.package_id for row in rows})) == linked_ids:
+                same_explicit_group = bool(cp.continuation_group_id)
+                same_legacy_packages = (
+                    tuple(sorted({row.package_id for row in rows})) == linked_ids
+                )
+                if same_explicit_group or same_legacy_packages:
                     expanded.setdefault(message_key, rows[0])
         return sorted(expanded.values(), key=lambda post: (post.channel_id, post.message_id))
     finally:
@@ -649,35 +721,9 @@ async def get_post_info(channel_id: str, message_id: int) -> dict | None:
 
 async def update_package_posts(package: Package, channel_posts: list[ChannelPost]) -> tuple[int, int]:
     """Обновляет все посты привязанные к пакету. Возвращает (успешно, ошибок)."""
-    if not channel_posts:
-        return 0, 0
-
-    channel_posts = _expand_continuation_posts(channel_posts)
-
-    try:
-        texts = _texts_for_channel_posts(channel_posts)
-    except ValueError as exc:
-        logger.error("Не обновили посты пакета '%s': %s", package.name, exc)
-        await _notify_post_update_failure(package, channel_posts, str(exc))
-        return 0, len(channel_posts)
-
-    ok, fail = 0, 0
-    try:
-        client = await _ensure_client()
-        for cp, text in zip(channel_posts, texts):
-            result = await _edit_post_with_client(
-                client, cp.channel_id, cp.message_id, text, has_media=cp.has_media
-            )
-            if result.ok:
-                ok += 1
-            else:
-                fail += 1
-            await asyncio.sleep(0.2)
-    except asyncio.TimeoutError:
-        logger.warning(f"⚠️ Таймаут подключения userbot для пакета '{package.name}'")
-        fail = len(channel_posts) - ok
-    if fail:
-        await _notify_post_update_failure(package, channel_posts, "не удалось отредактировать один или несколько постов")
+    results = await update_package_posts_detailed(package, channel_posts)
+    ok = sum(1 for result in results if result.ok)
+    fail = len(results) - ok
     return ok, fail
 
 
@@ -685,6 +731,15 @@ async def update_package_posts_detailed(package: Package, channel_posts: list[Ch
     """Обновляет посты пакета и возвращает результат по каждому посту."""
     if not channel_posts:
         return []
+
+    # Планировщик, PG-синхронизация и админские действия могут сработать
+    # одновременно. Сериализуем полный снимок+рендер+edit внутри процесса.
+    async with _post_updates_lock:
+        return await _update_package_posts_detailed_unlocked(package, channel_posts)
+
+
+async def _update_package_posts_detailed_unlocked(
+        package: Package, channel_posts: list[ChannelPost]) -> list[PostUpdateResult]:
 
     channel_posts = _expand_continuation_posts(channel_posts)
 

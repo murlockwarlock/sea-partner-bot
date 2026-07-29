@@ -116,23 +116,24 @@ async def send_with_retries(bot: Bot, chat_id, text: str, retries: int = 5,
 
 
 async def _send_configured_chat(bot: Bot, message: str, setting_key: str,
-                                fallback=None, label: str = "configured chat"):
+                                fallback=None, label: str = "configured chat") -> bool:
     target = _get_configured_chat(setting_key, fallback)
 
     if target:
-        await send_with_retries(bot, target, message, retries=5, base_delay=1.0)
+        return await send_with_retries(bot, target, message, retries=5, base_delay=1.0)
+    return False
 
 
-async def notify_log_chat(bot: Bot, message: str):
+async def notify_log_chat(bot: Bot, message: str) -> bool:
     """Отправляет действия и ошибки в лог-чат."""
-    await _send_configured_chat(
+    return await _send_configured_chat(
         bot, message, "log_chat_id", fallback=LOG_CHAT_ID, label="log chat"
     )
 
 
-async def notify_notification_chat(bot: Bot, message: str):
+async def notify_notification_chat(bot: Bot, message: str) -> bool:
     """Отправляет только уведомления об истекающих сегодня пакетах."""
-    await _send_configured_chat(
+    return await _send_configured_chat(
         bot, message, "notification_chat_id", label="notification chat"
     )
 

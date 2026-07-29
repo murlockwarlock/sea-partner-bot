@@ -3,6 +3,7 @@
 import pytest
 from datetime import date
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from bot.handlers.admin import (
     _active_location_partners,
@@ -20,6 +21,72 @@ from bot.utils import (
     is_admin, is_super_admin,
 )
 from database import crud
+
+
+@pytest.mark.asyncio
+async def test_post_bind_is_not_saved_when_userbot_cannot_read_post(
+        db, package, monkeypatch):
+    import userbot.editor as editor
+    from bot.handlers.admin import _complete_post_bind
+
+    state = SimpleNamespace(
+        get_data=AsyncMock(return_value={
+            "package_id": package.id,
+            "channel_id": "@missing",
+            "message_id": 99,
+        }),
+        clear=AsyncMock(),
+    )
+    monkeypatch.setattr(editor, "get_post_info", AsyncMock(return_value=None))
+
+    result = await _complete_post_bind(
+        SimpleNamespace(),
+        SimpleNamespace(id=123, username="admin"),
+        state,
+    )
+
+    assert "Привязка не сохранена" in result
+    assert crud.get_channel_posts(db, package.id) == []
+    state.clear.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_post_bind_success_returns_confirmation(db, package, monkeypatch):
+    import bot.handlers.admin as admin
+    import userbot.editor as editor
+
+    state = SimpleNamespace(
+        get_data=AsyncMock(return_value={
+            "package_id": package.id,
+            "channel_id": "@channel",
+            "message_id": 10,
+        }),
+        clear=AsyncMock(),
+    )
+    monkeypatch.setattr(db, "close", lambda: None)
+    monkeypatch.setattr(admin, "SessionLocal", lambda: db)
+    monkeypatch.setattr(editor, "get_post_info", AsyncMock(return_value={
+        "has_media": True,
+    }))
+    monkeypatch.setattr(admin, "_auto_sync_if_configured", AsyncMock())
+    monkeypatch.setattr(
+        admin,
+        "update_package_posts_detailed",
+        AsyncMock(return_value=[SimpleNamespace(ok=True, reason="обновлён")]),
+    )
+    monkeypatch.setattr(admin, "notify_log_chat", AsyncMock(return_value=True))
+
+    result = await admin._complete_post_bind(
+        SimpleNamespace(),
+        SimpleNamespace(id=123, username="admin"),
+        state,
+    )
+
+    assert result.startswith("✅ Пост привязан (с медиа 🖼)!")
+    posts = crud.get_channel_posts(db, package.id)
+    assert [(post.channel_id, post.message_id, post.has_media) for post in posts] == [
+        ("@channel", 10, True)
+    ]
 
 
 def test_package_panel_back_opens_location_packages():
