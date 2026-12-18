@@ -29,7 +29,14 @@ from bot.utils import (
 )
 from database.models import SessionLocal
 from database import crud
-from userbot.editor import update_package_posts, update_package_posts_detailed, build_post_text
+from userbot.editor import (
+    update_package_posts, update_package_posts_detailed,
+    build_post_text, validate_html_custom_emojis,
+)
+from userbot.custom_emoji import (
+    format_invalid_custom_emojis_html,
+    merge_invalid_custom_emojis,
+)
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -2101,9 +2108,20 @@ async def pkg_edit_template_text(message: Message, state: FSMContext):
     finally:
         db.close()
 
+    text_to_validate = (message.text or "") if part == "partner_template" else html_text
+    validation = await validate_html_custom_emojis(text_to_validate)
+
     await state.set_state(EditTemplate.confirm_apply)
     back_id = loc_id or pkg_id
-    await message.answer(f"🔍 <b>Предпросмотр ({len(preview_text)} симв.):</b>")
+    preview_header = f"🔍 <b>Предпросмотр ({len(preview_text)} симв.):</b>"
+    if validation.checked and validation.invalid:
+        preview_header += (
+            "\n\n⚠️ <b>Внимание: найдены недоступные custom emoji:</b>\n"
+            f"{format_invalid_custom_emojis_html(validation.invalid, include_sources=False)}\n"
+            "В Telegram-посте они будут заменены на обычные эмодзи. "
+            "Рекомендуется заменить их через «Редактировать снова»."
+        )
+    await message.answer(preview_header)
     await message.answer(
         preview_text or "Пост пуст.",
         reply_markup=preview_confirm_kb(
@@ -2595,6 +2613,7 @@ async def package_auto_text_save(message: Message, state: FSMContext):
     text = (message.html_text or "").strip()
     if text == "-":
         text = ""
+    validation = await validate_html_custom_emojis(text) if text else None
     admin_id, admin_username = get_admin_info(message.from_user)
     try:
         pkg = crud.get_package(db, pkg_id)
@@ -2620,8 +2639,15 @@ async def package_auto_text_save(message: Message, state: FSMContext):
         if text:
             display = re.sub(r"<[^>]+>", "", text).strip() or text[:50]
         await state.clear()
+        reply_text = f"✅ Авто-текст пакета обновлён: {html.escape(display)}"
+        if validation and validation.checked and validation.invalid:
+            reply_text += (
+                "\n\n⚠️ <b>Внимание: найдены недоступные custom emoji:</b>\n"
+                f"{format_invalid_custom_emojis_html(validation.invalid, include_sources=False)}\n"
+                "В Telegram-посте они будут заменены на обычные эмодзи — рекомендуется заменить их."
+            )
         await message.answer(
-            f"✅ Авто-текст пакета обновлён: {display}",
+            reply_text,
             reply_markup=_package_panel_kb(pkg_id, cur_loc)
         )
     except Exception as e:
@@ -2979,11 +3005,25 @@ async def _complete_post_bind(bot, from_user, state: FSMContext) -> str:
         + "\n".join(f"• {ref}" for ref in package_refs)
     )
 
+    degraded_invalid = merge_invalid_custom_emojis(
+        item
+        for result in update_results
+        if result.ok
+        for item in getattr(result, "invalid_custom_emojis", ())
+    )
+    warning_block = ""
+    if degraded_invalid:
+        warning_block = (
+            "\n\n⚠️ <b>Найдены недоступные custom emoji</b> (временно заменены на обычные):\n"
+            f"{format_invalid_custom_emojis_html(degraded_invalid)}"
+        )
+
     return (
         f"✅ Пост привязан{media_note}!\n"
         f"Канал: <code>{data['channel_id']}</code>\n"
         f"Message ID: <code>{data['message_id']}</code>\n"
         f"Пакетов: {len(package_refs)}"
+        f"{warning_block}"
     )
 
 
@@ -3438,6 +3478,7 @@ async def refresh_all_posts(callback: CallbackQuery):
         packages = crud.get_all_packages_with_posts(db)
         total_ok, total_fail = 0, 0
         failures: list[tuple[str, str, str]] = []
+        degraded_warnings: dict[tuple[str, int], list] = {}
         seen_posts = set()
         unique_posts = []
         for pkg in packages:
@@ -3463,6 +3504,10 @@ async def refresh_all_posts(callback: CallbackQuery):
                 for result in results:
                     if result.ok:
                         total_ok += 1
+                        invalid_emojis = getattr(result, "invalid_custom_emojis", ())
+                        if invalid_emojis:
+                            post_key = (result.channel_id, result.message_id)
+                            degraded_warnings.setdefault(post_key, []).extend(invalid_emojis)
                     else:
                         total_fail += 1
                         failures.append((format_package_ref(pkg), format_post_ref(result.channel_id, result.message_id), result.reason))
@@ -3474,16 +3519,26 @@ async def refresh_all_posts(callback: CallbackQuery):
         db.close()
 
     result_text = f"✅ Обновление завершено.\nУспешно: {total_ok} из {total_ok + total_fail} пост(ов)."
-    if failures:
-        lines = [result_text, f"\n⚠️ Ошибки ({len(failures)}):"]
-        shown = 0
-        for package_ref, post_ref, reason in failures:
-            line = f"• {post_ref} — {reason}\n  Пакет: {package_ref}"
-            if not _append_limited_report_line(lines, line):
-                break
-            shown += 1
-        if shown < len(failures):
-            lines.append(f"... ещё {len(failures) - shown} ошибок. Остальное смотри в логах сервера.")
+    if failures or degraded_warnings:
+        lines = [result_text]
+        if failures:
+            lines.append(f"\n⚠️ Ошибки ({len(failures)}):")
+            shown = 0
+            for package_ref, post_ref, reason in failures:
+                line = f"• {post_ref} — {html.escape(reason)}\n  Пакет: {package_ref}"
+                if not _append_limited_report_line(lines, line):
+                    break
+                shown += 1
+            if shown < len(failures):
+                lines.append(f"... ещё {len(failures) - shown} ошибок. Остальное смотри в логах сервера.")
+        if degraded_warnings:
+            lines.append("\n⚠️ Недоступные custom emoji (временно заменены на обычные):")
+            for (ch_id, msg_id), items in degraded_warnings.items():
+                merged = merge_invalid_custom_emojis(items)
+                block = f"{format_post_ref(ch_id, msg_id)}:\n{format_invalid_custom_emojis_html(merged)}"
+                if not _append_limited_report_line(lines, block):
+                    lines.append("... остальные предупреждения смотри в логах сервера.")
+                    break
         result_text = "\n".join(lines)
     await callback.message.edit_text(result_text, reply_markup=main_menu_kb())
 

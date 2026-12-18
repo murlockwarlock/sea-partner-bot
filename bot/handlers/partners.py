@@ -24,7 +24,8 @@ from bot.utils import (
 )
 from database.models import SessionLocal
 from database import crud
-from userbot.editor import update_package_posts
+from userbot.editor import update_package_posts, validate_html_custom_emojis
+from userbot.custom_emoji import format_invalid_custom_emojis_html
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -721,6 +722,15 @@ async def partner_appearance_emoji_save(message: Message, state: FSMContext):
         )
         return
     emoji_html = "".join(match.group(0) for match in emoji_matches)
+    validation = await validate_html_custom_emojis(emoji_html)
+    if validation.checked and validation.invalid:
+        await message.answer(
+            "❌ <b>Недоступный custom emoji — не сохранён:</b>\n"
+            f"{format_invalid_custom_emojis_html(validation.invalid, include_sources=False)}\n\n"
+            "Отправьте другой premium emoji или нажмите «Отмена».",
+            reply_markup=cancel_kb("back:app:menu"),
+        )
+        return
     data = await state.get_data()
     admin_id, admin_username = get_admin_info(message.from_user)
     db = SessionLocal()
@@ -824,6 +834,7 @@ async def partner_appearance_text_save(message: Message, state: FSMContext):
         return
     db.close()
     custom_text = (message.html_text or "").strip()
+    validation = await validate_html_custom_emojis(custom_text) if custom_text else None
     data = await state.get_data()
     admin_id, admin_username = get_admin_info(message.from_user)
     db = SessionLocal()
@@ -836,6 +847,12 @@ async def partner_appearance_text_save(message: Message, state: FSMContext):
         await _update_appearance_posts(db, data["package_id"])
     finally:
         db.close()
+    if validation and validation.checked and validation.invalid:
+        await message.answer(
+            "⚠️ <b>Внимание: в доп. тексте найдены недоступные custom emoji:</b>\n"
+            f"{format_invalid_custom_emojis_html(validation.invalid, include_sources=False)}\n"
+            "В Telegram-посте они будут заменены на обычные эмодзи — рекомендуется заменить их."
+        )
     response = await message.answer("✅ Текст сохранён, пост обновлён.")
     await _show_appearance_menu(response, state)
 

@@ -1,5 +1,6 @@
 """Планировщик с логированием в EditHistory."""
 
+import html
 import logging
 from datetime import datetime
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -9,6 +10,10 @@ from apscheduler.triggers.cron import CronTrigger
 from database.models import SessionLocal
 from database import crud
 from userbot.editor import update_package_posts_detailed
+from userbot.custom_emoji import (
+    format_invalid_custom_emojis_html,
+    merge_invalid_custom_emojis,
+)
 
 logger = logging.getLogger(__name__)
 scheduler = AsyncIOScheduler(timezone="Europe/Moscow")
@@ -59,12 +64,24 @@ async def _notify_auto_post_update(bot, package, results, reason: str):
         lines.append(f"⚠️ Ошибки ({len(failures)}):")
         shown = 0
         for result in failures:
-            line = f"• {format_post_ref(result.channel_id, result.message_id)} — {result.reason}"
+            line = f"• {format_post_ref(result.channel_id, result.message_id)} — {html.escape(result.reason)}"
             if not _append_limited_line(lines, line):
                 break
             shown += 1
         if shown < len(failures):
             lines.append(f"... ещё {len(failures) - shown} ошибок")
+
+    degraded_invalid = merge_invalid_custom_emojis(
+        item
+        for result in results
+        if result.ok
+        for item in getattr(result, "invalid_custom_emojis", ())
+    )
+    if degraded_invalid:
+        lines.append("\n⚠️ Недоступные custom emoji (временно заменены на обычные):")
+        warning_block = format_invalid_custom_emojis_html(degraded_invalid)
+        if not _append_limited_line(lines, warning_block):
+            lines.append("... подробности в логах сервера.")
 
     msg = "\n".join(lines)
     await notify_log_chat(bot, msg)
